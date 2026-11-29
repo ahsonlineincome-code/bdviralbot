@@ -1655,7 +1655,8 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
 async def admin_stats(auth: bool = Depends(verify_admin)):
     now = datetime.datetime.utcnow(); today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     total_users = await db.users.count_documents({}); today_users = await db.users.count_documents({"joined_at": {"$gte": today_start}})
-    one_min_ago = now - datetime.timedelta(minutes=1); active_users = await db.users.count_documents({"last_active": {"$gte": one_min_ago}})
+    # 💰 অ্যাকটিভ-উইন্ডো ১ মিনিট → ১০ মিনিট (Movie Box-এর সেম সিস্টেম) — প্যানেল-রিফ্রেশ কম → ব্যান্ডউইথ কম
+    active_ago = now - datetime.timedelta(minutes=10); active_users = await db.users.count_documents({"last_active": {"$gte": active_ago}})
     total_clicks_res = await db.movies.aggregate([{"$group": {"_id": None, "total": {"$sum": "$clicks"}}}]).to_list(1); total_clicks = total_clicks_res[0]["total"] if total_clicks_res else 0
     today_clicks = await db.user_unlocks.count_documents({"unlocked_at": {"$gte": today_start}})
     return {"total_users": total_users, "today_users": today_users, "active_users": active_users, "total_clicks": total_clicks, "today_clicks": today_clicks}
@@ -1699,14 +1700,16 @@ async def delete_movie(movie_id: str, auth: bool = Depends(verify_admin)):
 
 @app.post("/api/user/ping")
 async def user_ping(request: Request):
+    # 💰 ব্যান্ডউইথ-সেভ (Movie Box-এর সেম সিস্টেম): রেসপন্সে কোনো বডি নেই (204) —
+    # প্রতি পিং-এ খরচ মাত্র কয়েক ডজন বাইট হেডার
     try:
         body = await request.json()
         user_id = body.get("user_id")
         if user_id:
             await db.users.update_one({"user_id": user_id}, {"$set": {"last_active": datetime.datetime.utcnow()}})
-        return {"ok": True}
-    except:
-        return {"ok": False}
+    except Exception:
+        pass
+    return Response(status_code=204)
 
 @app.put("/api/admin/movie/{movie_id}")
 async def update_movie(movie_id: str, movie_data: dict = Body(...), auth: bool = Depends(verify_admin)):
@@ -2114,7 +2117,7 @@ async def web_ui(request: Request):
 
         <div id="ageModal" class="modal"><div class="modal-content age-box"><h2 style="color:#ef4444;">⚠️ বয়স সীমাবদ্ধতা</h2><p style="color:#cbd5e1; margin:15px 0;">আপনার বয়স কি ১৮ বছরের বেশি?</p><button class="age-btn age-yes" onclick="access18()">হ্যাঁ, আমি ১৮+</button><button class="age-btn age-no" onclick="closeModal('ageModal')">না</button></div></div>
 
-        <div id="startModal" class="modal"><div class="modal-content age-box"><h2 style="color:#f59e0b;">✅ অ্যাড সম্পন্ন — এক ধাপ বাকি!</h2><p style="color:#cbd5e1; margin:15px 0;">নিচের বাটনে টেপ করো → বট চ্যাটে <b style="color:#22c55e;">START</b> চাপো → ফাইল <b style="color:#22c55e;">সাথে সাথে</b> তোমার চ্যাটে চলে আসবে! (Telegram-এর নিয়ম: একবার START দিতে হয়)</p><button class="age-btn age-yes" onclick="openStartChat()">▶ এখন START দিয়ে ফাইল নিন</button><button class="age-btn age-no" onclick="closeModal('startModal')">পরে দেখবো</button></div></div>
+        <div id="startModal" class="modal"><div class="modal-content age-box" style="text-align:center;"><i class="fa-solid fa-circle-check" style="font-size:60px; color:#4ade80;"></i><h2 style="color:#f59e0b;">🎉 সাকসেসফুল!</h2><p style="color:#cbd5e1; margin:15px 0;">আপনার ফাইল প্রস্তুত! নিচের বাটনে ক্লিক করে বট চ্যাট খুলুন, তারপর <b style="color:#22c55e;">START</b> চাপুন — ফাইলটি সাথে সাথেই আপনার বট-ইনবক্সে চলে আসবে।</p><button class="age-btn age-yes" onclick="openStartChat()">🤖 বটে যান</button><p style="color:#64748b; font-size:12px; margin:8px 0 0 0;">⚠️ অবশ্যই START চাপবেন — START চাপলেই ফাইলটা একা একা চলে আসবে, কোনো লেখা আসবে না!</p></div></div>
 
         <div id="detailModal" class="modal">
             <div class="modal-content">
@@ -2137,10 +2140,10 @@ async def web_ui(request: Request):
                 <h2 class="ad-title">সতর্কতা!</h2>
                 <div id="adProgress" class="ad-progress"></div>
                 <div class="ad-box-orange">ডাউনলোড করতে হলে অবশ্যই বিজ্ঞাপন দেখুন!</div>
-                <div class="ad-box-black" id="adBoxBlack">প্রতিটি বিজ্ঞাপন লিংকে ক্লিক করে কমপক্ষে <b id="adWaitText">__AD_WAIT__ সেকেন্ড</b> থাকুন, তারপর ফিরে এসে বাটনে ক্লিক করুন।</div>
+                <div class="ad-box-black" id="adBoxBlack"><span id="adStepText">লিংকে ক্লিক করে বিজ্ঞাপনটি দেখুন এবং কমপক্ষে <b id="adWaitText">__AD_WAIT__ সেকেন্ড</b> অ্যাড পেজে থাকুন — সময় শেষে অ্যাপে ফিরে এলেই ফাইলটি অটোমেটিক পাঠানো হবে!</span></div>
                 <button class="ad-action-btn btn-ad-open" id="adClickBtn" onclick="openAdLink()">বিজ্ঞাপন খুলুন</button>
-                <button class="ad-action-btn btn-ad-unlock" id="adVerifyBtn" onclick="checkAdWatched()" style="display:none;">✅ অ্যাড দেখে ফিরে এসেছি</button>
-                <button class="ad-action-btn btn-ad-tryagain" id="adTryAgainBtn" onclick="resetAdModal()" style="display:none;">🔄 আবার চেষ্টা করুন</button>
+                <!-- 🚫 মালিকের নতুন নির্দেশ (Movie Box-এর সেম ফ্লো): "✅ অ্যাড দেখে ফিরে এসেছি" যাচাই-বাটন আর নেই —
+                     ১০ সেকেন্ড শেষ হয়ে অ্যাপে ফিরতেই অটোমেটিক "Sending File..." + ফাইল ডেলিভারি (কোনো বাটন-চাপ লাগবে না) -->
             </div>
         </div>
 
@@ -2172,6 +2175,24 @@ async def web_ui(request: Request):
             </div>
         </div>
 
+        <!-- 📡 সেন্ডিং স্ক্রিন (Movie Box-এর সেম সিস্টেম): অ্যাডের ১০ সেকেন্ড শেষ হলে / ডাউনলোড চাপলে
+             আগে এই "Sending File..." স্ক্রিনটা আসবে — তারপর বট অটোমেটিক রিডাইরেক্ট করে ইউজারকে বট-চ্যাটে নিয়ে যাবে,
+             ফাইল আগেই বট-ইনবক্সে পৌঁছে যায়। এখানে কোনো START-টেক্সট বা ওয়েলকাম আর দেখানো হয় না। -->
+        <style>
+            #sendingOverlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 5000; background: rgba(2, 6, 23, 0.94); backdrop-filter: blur(6px); flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+            .sending-spinner { width: 64px; height: 64px; border-radius: 50%; border: 6px solid rgba(239, 68, 68, 0.18); border-top-color: #ef4444; animation: sendspin 0.9s linear infinite; }
+            @keyframes sendspin { to { transform: rotate(360deg); } }
+            .sending-title { color: #ef4444; font-weight: 800; font-size: 22px; margin-top: 20px; }
+            .sending-sub { color: #e2e8f0; font-size: 14px; margin-top: 8px; max-width: 300px; line-height: 1.5; }
+            .sending-open-btn { display: none; margin-top: 22px; background: linear-gradient(45deg, #ff416c, #ff4b2b); color: #fff; border: none; border-radius: 10px; padding: 12px 26px; font-size: 15px; font-weight: 700; cursor: pointer; }
+        </style>
+        <div id="sendingOverlay">
+            <div class="sending-spinner"></div>
+            <div id="sendingTitle" class="sending-title">Sending File...</div>
+            <div id="sendingSub" class="sending-sub">Please wait, video is going to your bot inbox!</div>
+            <button id="sendingOpenBtn" class="sending-open-btn" onclick="openBotForFile()"><i class="fa-solid fa-robot"></i> 🤖 Open Bot</button>
+        </div>
+
         <script>
             // Live Active Ping
             try {
@@ -2188,7 +2209,7 @@ async def web_ui(request: Request):
                             headers: {'Content-Type': 'application/json'},
                             body: JSON.stringify({user_id: tgPingUser.id})
                         });
-                    }, 30000);
+                    }, 480000);  // 💰 ৩০ সে → ৮ মিনিট: পিং-রেসপন্স ব্যান্ডউইথ বছরে কয়েক MB-এ নামল (Movie Box-এর সেম সিস্টেম)
                 }
             } catch(e) {}
 
@@ -2200,7 +2221,7 @@ async def web_ui(request: Request):
             let activeCat = "Home"; let userFavs = []; let active18Btn = null; let activeFileId = null; let activeIsAdult = false; let adStartTime = 0; let currentViewMovies = []; let BOT_USER = "__BOT_USER__"; let currentDetailId = "";
             // 🛡️ সার্ভার-সাইড গেট স্টেট (Movie Box BD-এর সেম সিস্টেম): gate_id/away-time সার্ভারেই আসল
             let adSettings = { ad_wait: __AD_WAIT__, ad_count: __AD_COUNT__ };
-            let currentGateId = null; let gateOpening = false; let adRound = 0; let adBuzzDone = false;  // 📳 টাইমার-শেষ হ্যাপটিক একবারই
+            let currentGateId = null; let gateOpening = false; let adRound = 0; let adBuzzDone = false; let adAutoTriggered = false;  // 📡 অটো-সেন্ড ফ্লো গার্ড (Movie Box-এর সেম সিস্টেম): একবারই ট্রিগার
 
             // 📳 ভাইব্রেশন হেল্পার (মালিকের নির্দেশ) — বট আর কোনো "🔔" মেসেজ পাঠায় না; ফোন কাঁপবে মিনি অ্যাপের নিজের কলে:
             // 'success' = টাইমার শেষ/ফাইল রেডি (শক্ত লম্বা ভাইব্রেশন), 'warn' = সময়ের আগে ফিরে এসেছে (ছোট),
@@ -2391,6 +2412,21 @@ async def web_ui(request: Request):
             </div>`; 
             }
 
+            // 💰 পোস্টার রিট্রাই (Movie Box-এর সেম সিস্টেম; capture-phase: img error বাবল করে না): টেলিগ্রাম লিংক মরলে
+            // একবার ?r=1 দিয়ে সার্ভার থেকে ফ্রেশ লিংক নেয়; তাতেও না এলে ২৪-ঘণ্টা-ক্যাশ করা প্লেসহোল্ডার
+            document.addEventListener('error', function(e) {
+                try {
+                    var el = e.target;
+                    if (!el || el.tagName !== 'IMG' || !el.src || el.src.indexOf('/api/image/') === -1) return;
+                    if (!el.dataset.mbxRetry) {
+                        el.dataset.mbxRetry = '1';
+                        var mm = el.src.match(/api\\/image\\/([^?\\/]+)/);
+                        if (mm) { el.src = '/api/image/' + mm[1] + '?r=1'; return; }
+                    }
+                    if (el.dataset.mbxRetry === '1') { el.dataset.mbxRetry = '2'; el.src = '/api/poster.svg'; }
+                } catch (err) {}
+            }, true);
+
             // ✅ FIXED openDetail to handle Single File and Multi File
             function openDetail(index) { 
                 let m = currentViewMovies[index]; 
@@ -2450,7 +2486,7 @@ async def web_ui(request: Request):
                 sendFileRequest(fileId);
             }
             function showStartPrompt() { document.getElementById('startModal').style.display = 'flex'; }
-            function openStartChat() { closeModal('startModal'); try { tg.openTelegramLink('https://t.me/' + BOT_USER + '?start=' + (activeFileId || '')); } catch(e) {} }
+            function openStartChat() { closeModal('startModal'); openBotDeep('https://t.me/' + BOT_USER + '?start=' + (activeFileId || '')); }
             // 🧠 CPM ফিক্স: লুকানো মোডাল/সেকশনের ব্যানারগুলো (bannerDetail, bannerDetailBottom, bannerSuccess,
             // bannerProfile) এখন খালি — যে মুহূর্তে ইউজারের চোখে সত্যিই দেখা যাবে, ঠিক তখনই JS দিয়ে srcdoc-iframe
             // মাউন্ট হয়। আগে পেজ-লোডেই ৪টা ব্যানার লুকানো অবস্থায় লোড হয়ে মৃত ইম্প্রেশন জমত — বিজ্ঞাপনদাতা ওগুলোর
@@ -2489,19 +2525,18 @@ async def web_ui(request: Request):
             function updateAdProgress() { const el = document.getElementById('adProgress'); if(!el) return; const total = Math.max(adSettings.ad_count, 1); el.innerHTML = `📺 বিজ্ঞাপন স্টেপ: <b>${Math.min(adRound + 1, total)} / ${total}</b>`; }
             // 💰 অ্যাড রাউন্ড সিস্টেম: ad_count সেটিং অনুযায়ী ১টির বেশি অ্যাড দেখানো যায় + সার্ভার-সাইড লিংক রোটেশন
             function resetAdModal() {
-                adStartTime = 0; adRound = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false; gateOpening = false; adBuzzDone = false;
+                adStartTime = 0; adRound = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false; gateOpening = false; adBuzzDone = false; adAutoTriggered = false;
                 clearGateLS();  // 🔧 রিকভারি-রেকর্ডও বাতিল
-                // 🛡️ চলমান সার্ভার-গেট বাতিল (TRY AGAIN / আগে ফিরে এলে পুরনো গেট আর গোনা হবে না)
+                // 🛡️ চলমান সার্ভার-গেট বাতিল (BACK/আগে ফিরে এলে পুরনো গেট আর গোনা হবে না)
                 if (currentGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} currentGateId = null; }
                 if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
-                let wEl = document.getElementById('adWaitText'); if (wEl) wEl.innerText = adSettings.ad_wait + ' সেকেন্ড';
-                let stepEl = document.getElementById('adProgress');
+                // 📡 Movie Box-এর সেম ফ্লো: "সময় শেষে ফিরে এলেই ফাইল অটোমেটিক পাঠানো হবে" — কোনো যাচাই-বাটন নেই
+                let stepEl = document.getElementById('adStepText');
                 let warn = ' ⚠️ সময়ের আগে ফিরে এলে আবার শুরু থেকে দেখতে হবে!';
-                if (stepEl) { stepEl.innerHTML = adSettings.ad_count > 1 ? `আপনাকে মোট <b>${adSettings.ad_count}টি</b> বিজ্ঞাপন দেখতে হবে। প্রতিটি লিংকে ক্লিক করে কমপক্ষে <b>${adSettings.ad_wait} সেকেন্ড</b> অপেক্ষা করে ফিরে আসুন.${warn}` : `লিংকে ক্লিক করে বিজ্ঞাপনটি দেখুন এবং কমপক্ষে <b>${adSettings.ad_wait} সেকেন্ড</b> অপেক্ষা করে ফিরে এসে নিচের বাটনে ক্লিক করুন.${warn}`; }
+                if(stepEl) { if(adSettings.ad_count > 1) { stepEl.innerHTML = `আপনাকে মোট <b>${adSettings.ad_count}টি</b> বিজ্ঞাপন দেখতে হবে। প্রতিটি লিংকে ক্লিক করে কমপক্ষে <b>${adSettings.ad_wait} সেকেন্ড</b> অ্যাড পেজে থাকুন — সময় শেষে অ্যাপে ফিরে এলেই ফাইলটি অটোমেটিক পাঠানো হবে!${warn}`; } else { stepEl.innerHTML = `লিংকে ক্লিক করে বিজ্ঞাপনটি দেখুন এবং কমপক্ষে <b>${adSettings.ad_wait} সেকেন্ড</b> অ্যাড পেজে থাকুন — সময় শেষে অ্যাপে ফিরে এলেই ফাইলটি অটোমেটিক পাঠানো হবে!${warn}`; } }
+                updateAdProgress();
                 document.getElementById('adClickBtn').innerText = 'বিজ্ঞাপন খুলুন';
                 document.getElementById('adClickBtn').style.display = 'block';
-                document.getElementById('adVerifyBtn').style.display = 'none';
-                document.getElementById('adTryAgainBtn').style.display = 'none';
             }
 
             // 📡 সার্ভার-বিকন: মিনি অ্যাপ লুকালে/ফোকাস হারালে (অ্যাড খুলল) 'away', ফিরলে 'back' — সার্ভার আসল অ্যাড-দেখার
@@ -2588,34 +2623,50 @@ async def web_ui(request: Request):
                         // ⏱️ ওয়াল-ক্লক কাউন্টডাউন — PC-তে এক্সটার্নাল ব্রাউজারে খুললেও বাটন আটকাবে না
                         gateTimer = setInterval(function() {
                             const rem = Math.max(0, Math.ceil((left * 1000 - (Date.now() - t0)) / 1000));
-                            if (rem <= 0) { clearInterval(gateTimer); gateTimer = null; if (!gateBuzzDone) { gateBuzzDone = true; vbVibrate('success'); } btn.disabled = false; btn.innerText = '✅ ফাইলটি দেখুন'; }
-                            else { btn.innerText = `⏳ অপেক্ষা করুন ${rem}s`; }
+                            // 📡 মালিকের নতুন অটো-ফ্লো (Movie Box-এর সেম সিস্টেম): ৫ সেকেন্ড পূর্ণ + ইউজার অ্যাড থেকে অ্যাপে ফিরে এলেই
+                            // সরাসরি ফাইলের পেজ — "✅ ফাইলটি দেখুন" বাটন-চাপ আর লাগবে না।
+                            if (rem <= 0 && adWasHidden && adAwayStart === null) { clearInterval(gateTimer); gateTimer = null; gateAutoVerify(); }
+                            else if (rem > 0) { btn.innerText = `⏳ অপেক্ষা করুন ${rem}s`; }
                         }, 250);
                     } catch(e) { btn.disabled = false; btn.innerText = '🎬 Watch Now'; }
                 } else {
-                    // 🛡️ সার্ভার-ভেরিফাই: পুরো সময় পার হলেই মুভির পেজ খুলবে
-                    btn.disabled = true; btn.innerText = '🔍 যাচাই হচ্ছে...';
-                    try {
-                        const vres = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: gateGateId, initData: INIT_DATA})});
-                        const v = await vres.json();
-                        if (v.ok && v.done) {
-                            if (gateTimer) { clearInterval(gateTimer); gateTimer = null; }
-                            gateGateId = null; gateStep = 0;
-                            try { localStorage.removeItem('vb_watch_gate'); } catch(e) {}
-                            adStartTime = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false;
-                            closeModal('fileGateModal');
-                            if (gateMovie) { currentViewMovies = [gateMovie]; openDetail(0); }
-                            return;
-                        }
-                        let rem = (v && typeof v.remain === 'number') ? v.remain : gateWaitSec;
-                        wbWatchReset();
-                        tg.showAlert(`⚠️ পুরো ${gateWaitSec} সেকেন্ড অ্যাড পেজে থাকতে হবে! (${rem}s বাকি ছিল) — আবার Watch Now চেপে অ্যাড দেখুন।`);
-                    } catch(e) {
-                        wbWatchReset();
-                        tg.showAlert('⚠️ যাচাই করা গেল না — আবার চেষ্টা করুন।');
-                    }
+                    // 🛡️ ফলব্যাক ম্যানুয়াল-ভেরিফাই (সাধারণত লাগে না — টিক-টাইমার/ফিরতেই gateAutoVerify নিজেই চলে)
+                    gateAutoVerify();
                 }
             }
+            // 📡 Watch Now গেট অটো-ভেরিফাই (Movie Box-এর সেম ফ্লো): wait সেকেন্ড পূর্ণ + অ্যাপে ফিরতেই
+            // সার্ভার-ভেরিফাই → সরাসরি ফাইলের পেজ খুলে যাবে — কোনো বাটন-চাপ লাগবে না।
+            let gateAutoRunning = false;
+            async function gateAutoVerify() {
+                if (gateAutoRunning || !gateGateId) return;
+                gateAutoRunning = true;
+                let btn = document.getElementById('gateWatchBtn');
+                try {
+                    if (btn) { btn.disabled = true; btn.innerText = '🔍 যাচাই হচ্ছে...'; }
+                    const vres = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: gateGateId, initData: INIT_DATA})});
+                    const v = await vres.json();
+                    if (v.ok && v.done) {
+                        if (gateTimer) { clearInterval(gateTimer); gateTimer = null; }
+                        gateGateId = null; gateStep = 0;
+                        try { localStorage.removeItem('vb_watch_gate'); } catch(e) {}  // 🔧 গেট শেষ — রিকভারি-রেকর্ড মুছে দাও
+                        adStartTime = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false;
+                        if (!gateBuzzDone) { gateBuzzDone = true; vbVibrate('success'); }  // 📳 টাইমার-শেষ হ্যাপটিক (এই বটের ফিচার) — একবারই
+                        closeModal('fileGateModal');
+                        // 🔧 ফিক্স: গেট খোলার পর ব্যাকগ্রাউন্ডে হোম ফিড লোড হয়ে currentViewMovies ওভাররাইট হলে
+                        // openDetail(0) ভুল মুভি খুলে ফেলত — গেটে যে মুভিটা দেখানো হয়েছিল (gateMovie) সেটাই খুলবে
+                        if (gateMovie) { currentViewMovies = [gateMovie]; openDetail(0); }
+                    } else {
+                        let rem = (v && typeof v.remain === 'number') ? v.remain : gateWaitSec;
+                        // ⚠️ সময় বাকি ছিল — স্পষ্ট মেসেজ + গেট রিসেট (আবার Watch Now থেকে শুরু)
+                        wbWatchReset();
+                        tg.showAlert(`⚠️ পুরো ${gateWaitSec} সেকেন্ড অ্যাড পেজে থাকতে হবে! (${rem}s বাকি ছিল) — আবার Watch Now চেপে অ্যাড দেখুন।`);
+                    }
+                } catch(e) {
+                    wbWatchReset();
+                    tg.showAlert('⚠️ যাচাই করা গেল না — আবার চেষ্টা করুন।');
+                } finally { gateAutoRunning = false; }
+            }
+
             // 🔧 রিলোড-রিকভারি: অ্যাড থেকে ফিরে মিনি-অ্যাপ রিলোড হলে চলমান Watch-গেট অটো-ভেরিফাই করে মুভির পেজ খুলে দেয়
             async function recoverWatchGate() {
                 let rec = null; try { rec = JSON.parse(localStorage.getItem('vb_watch_gate') || 'null'); } catch(e) {}
@@ -2662,20 +2713,16 @@ async def web_ui(request: Request):
                     if (g.wait) adSettings.ad_wait = g.wait;
                     if (g.count) adSettings.ad_count = Math.max(1, g.count);
                     tg.openLink(g.link);
-                    adStartTime = Date.now();
+                    adStartTime = Date.now(); adAutoTriggered = false;
                     // 🛡️ অ্যাড খুলল — থাকার সময় visibility/blur বিকনে সার্ভারে জমা হবে;
                     //    বাটনের কাউন্টডাউন এখন ওয়াল-ক্লক — PC-তে এক্সটার্নাল ব্রাউজারে অ্যাড খুললেও আর আটকে থাকবে না
                     adAwayMs = 0; adAwayStart = null; adWasHidden = false;
-                    let vBtn = document.getElementById('adVerifyBtn');
-                    vBtn.style.display = 'block';
-                    vBtn.disabled = true;
-                    vBtn.innerText = `⏳ অপেক্ষা করুন ${adSettings.ad_wait}s`;
                     if (adCountdownTimer) clearInterval(adCountdownTimer);
+                    // 📡 মালিকের নতুন অটো-সেন্ড ফ্লো (Movie Box-এর সেম সিস্টেম): কাউন্টডাউনের কোনো বাটন আর নেই।
+                    // ১০ সেকেন্ড পূর্ণ + ইউজার অ্যাড থেকে অ্যাপে ফিরে এলে (hidden→visible) সাথে সাথে "Sending File..." + ফাইল ডেলিভারি।
                     adCountdownTimer = setInterval(() => {
-                        // ⏱️ ওয়াল-ক্লক কাউন্টডাউন (০.২৫ সে টিক — থ্রটল হলেও ফিরে এসে সঠিক সময় দেখাবে)
                         const remain = Math.max(0, Math.ceil((adSettings.ad_wait * 1000 - (Date.now() - adStartTime)) / 1000));
-                        if (remain <= 0) { if (!adBuzzDone) { adBuzzDone = true; vbVibrate('success'); } vBtn.disabled = false; vBtn.innerText = '✅ অ্যাড দেখে ফিরে এসেছি'; }
-                        else { vBtn.innerText = `⏳ অপেক্ষা করুন ${remain}s`; }
+                        if (remain <= 0 && adWasHidden && adAwayStart === null) { clearInterval(adCountdownTimer); adCountdownTimer = null; autoSendAfterAd(); }
                     }, 250);
                 } catch(e) {
                     gateOpening = false;
@@ -2683,10 +2730,14 @@ async def web_ui(request: Request):
                 }
             }
 
-            async function checkAdWatched() {
-                if (adStartTime === 0 || !currentGateId) return;
-                let vBtn = document.getElementById('adVerifyBtn');
-                vBtn.disabled = true; vBtn.innerText = '🔍 সার্ভারে যাচাই হচ্ছে...';
+            // 📡 মালিকের নতুন অটো-সেন্ড ফ্লো (Movie Box-এর সেম সিস্টেম): ১০ সেকেন্ড শেষ হয়ে অ্যাপে ফিরতেই — কোনো বাটন চাপা লাগবে না।
+            // সাথে সাথে "Sending File..." দেখিয়ে সার্ভার-ভেরিফাই → সব রাউন্ড শেষ হলে ফাইল ডেলিভারি;
+            // আরও রাউন্ড বাকি থাকলে পরের অ্যাড খুলতে বলা হবে। 📳 ফিরতেই একবার শক্ত ভাইব্রেশন (এই বটের নিজের ফিচার)।
+            async function autoSendAfterAd() {
+                if (adAutoTriggered || adStartTime === 0 || !currentGateId) return;
+                adAutoTriggered = true;
+                if (!adBuzzDone) { adBuzzDone = true; vbVibrate('success'); }  // 📳 সময় পুরো হয়ে ফিরে এসেছে — একবারই
+                showSending();  // 📡 ফিরতেই সাথে সাথে "Sending File..." — যাচাই-বাটন/অপেক্ষা কিছুই নেই
                 try {
                     // 🛡️ সার্ভার-ভেরিফাই: আসল সময় সার্ভারের হিসাব — ক্লায়েন্ট শুধু ফল দেখায়
                     const res = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA})});
@@ -2695,29 +2746,32 @@ async def web_ui(request: Request):
                         currentGateId = null; gateOpening = false;
                         adRound++;
                         if (adRound >= adSettings.ad_count) {
-                            finishAdRounds();
+                            finishAdRounds();  // → sendFileRequest: ফাইল ডেলিভারি + অটো-রিডাইরেক্ট + ক্লোজ
                         } else {
-                            // পরের অ্যাড রাউন্ড
+                            // পরের অ্যাড রাউন্ড — ব্রাউজার-নিয়মে অ্যাড-লিংক অটো-খোলা যায় না, ইউজার নিজে খুলবে
+                            hideSending();
                             tg.showAlert(`✅ দারুণ! এবার পরের বিজ্ঞাপনটি দেখুন (${adRound + 1}/${adSettings.ad_count})`);
-                            document.getElementById('adVerifyBtn').style.display = 'none';
                             let oBtn = document.getElementById('adClickBtn');
                             oBtn.style.display = 'block';
                             oBtn.innerText = `বিজ্ঞাপন ${adRound + 1}/${adSettings.ad_count} খুলুন`;
+                            adAutoTriggered = false;  // পরের রাউন্ডের অটো-সেন্ড আবার চালু
                         }
                     } else {
-                        let remaining = (v && typeof v.remain === 'number') ? v.remain : adSettings.ad_wait;
+                        hideSending();
+                        let remaining = (v && typeof v.remain === 'number') ? v.remain : 0;
                         if (v.ok === false) {
                             // auth/error/bad_gate — যাচাই-ই হয়নি, স্পষ্ট মেসেজ
-                            tg.showAlert('⚠️ যাচাই করা গেল না — TRY AGAIN চেপে আবার চেষ্টা করুন।');
-                        } else {
-                            // ⏱️ সার্ভার বলল সময় বাকি — স্পষ্ট "আবার চেষ্টা করুন" মেসেজ
-                            tg.showAlert(`⚠️ আপনি সময়ের আগেই ফিরে এসেছেন! বিজ্ঞাপন পুরো ${adSettings.ad_wait} সেকেন্ড থাকতে হবে। (${remaining}s বাকি ছিল) — TRY AGAIN চেপে আবার অ্যাড খুলুন।`);
-                        }
-                        document.getElementById('adVerifyBtn').style.display = 'none';
-                        document.getElementById('adTryAgainBtn').style.display = 'block';
+                            resetAdModal();
+                            tg.showAlert('⚠️ যাচাই করা গেল না — আবার অ্যাড খুলে চেষ্টা করুন।');
+                        } else if (remaining > 0) {
+                            // 🛡️ নেটওয়ার্ক-রেসে সামান্য সময় বাকি থাকলে সেই সামান্যটুকু পরে আবার অটো-চেষ্টা
+                            // (সার্ভারে ১.২ সেকেন্ড গ্রেস আছে — সাধারণত এই শাখায় আসাই লাগে না)
+                            setTimeout(function() { adAutoTriggered = false; autoSendAfterAd(); }, Math.min(remaining, 3) * 1000);
+                        } else { resetAdModal(); }
                     }
                 } catch(e) {
-                    vBtn.disabled = false; vBtn.innerText = '✅ অ্যাড দেখে ফিরে এসেছি';
+                    hideSending(); adAutoTriggered = false;
+                    tg.showAlert('⚠️ নেটওয়ার্ক সমস্যা — অ্যাপে ফিরে আবার চেষ্টা করুন।');
                 }
             }
 
@@ -2726,7 +2780,7 @@ async def web_ui(request: Request):
                 clearGateLS();  // 🔧 গেট শেষ — রিকভারি-রেকর্ড মুছে দাও (ডুপ্লিকেট যোগাযোগ বন্ধ)
                 if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
                 closeModal('adModal');
-                vbVibrate('success');  // 📳 সব অ্যাড শেষ — ফাইল যাচ্ছে, ফোন কাঁপুক
+                // 📳 ফাইল ডেলিভারির সময় আর ভাইব্রেট নয় — ঝাঁকুনি ফিরতেই একবার হয়ে গেছে (Movie Box-এর সেম ফ্লো)
                 sendFileRequest(activeFileId, true);
             }
 
@@ -2740,19 +2794,14 @@ async def web_ui(request: Request):
                 const activeWait = gateGateId ? gateWaitSec : adSettings.ad_wait;
                 const remain = Math.max(0, Math.ceil((activeWait * 1000 - adTotalAway()) / 1000));
                 if (remain <= 0) {
-                    // ✅ পুরো সময় অ্যাডে ছিল
-                    if (gateGateId) {
-                        // ✅ Watch Now গেট: সময় পূর্ণ — "ফাইলটি দেখুন" বাটন চালু
+                    // ✅ পুরো সময় অ্যাডে ছিল → মালিকের নতুন ফ্লো (Movie Box-এর সেম): কোনো বাটন নেই, সাথে সাথে অটো-অ্যাকশন
+                    if (gateGateId) {  // ডিপ-লিংক গেট → সরাসরি ফাইলের পেজ
                         if (gateTimer) { clearInterval(gateTimer); gateTimer = null; }
-                        let gBtn = document.getElementById('gateWatchBtn');
-                        if (gBtn) { gBtn.disabled = false; gBtn.innerText = '✅ ফাইলটি দেখুন'; }
-                        if (!gateBuzzDone) { gateBuzzDone = true; vbVibrate('success'); }  // 📳 ফিরতেই ফোন কাঁপবে (একবারই)
-                        return;
+                        gateAutoVerify();
+                    } else {           // ডাউনলোড গেট → সরাসরি "Sending File..." + ফাইল
+                        if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
+                        autoSendAfterAd();
                     }
-                    if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
-                    let vBtn = document.getElementById('adVerifyBtn');
-                    vBtn.disabled = false; vBtn.style.display = 'block'; vBtn.innerText = '✅ অ্যাড দেখে ফিরে এসেছি';
-                    if (!adBuzzDone) { adBuzzDone = true; vbVibrate('success'); }  // 📳 ফিরতেই ফোন কাঁপবে (একবারই)
                 } else {
                     // ⚠️ আগে ফিরে এসেছে — স্পষ্ট মেসেজ + আবার শুরু থেকে (সব ডিভাইসে কাজ করে)
                     const msg = `⚠️ আপনি সময়ের আগেই ফিরে এসেছেন! বিজ্ঞাপন পুরো ${activeWait} সেকেন্ড থাকতে হবে। (${remain}s বাকি ছিল) — আবার অ্যাড খুলে দেখুন।`;
@@ -2777,31 +2826,54 @@ async def web_ui(request: Request):
                 if (adAwayStart !== null) { adUserReturned(); }
             });
 
-            let sendingLock = false;
+            // 📡 সেন্ডিং-ফ্লো (Movie Box-এর সেম সিস্টেম): ফাইল সার্ভার থেকেই ইউজারের বট চ্যাটে ডেলিভারি হয়ে যায় (/api/send) —
+            // তারপর এই ডিপ-লিংক দিয়ে বট অটোমেটিক ইউজারকে বট-চ্যাটে নিয়ে যায় (ফাইল সামনেই থাকে) + মিনি অ্যাপ বন্ধ হয়ে যায়
+            let botFileLink = 'https://t.me/' + BOT_USER;
+            /* 🔗 বটে নেওয়ার ডিপ-লিংক: ওয়েবভিউতে t.me-লিংক খুললে টেলিগ্রাম 'START' ওয়েব-পেজ দেখায় কিন্তু চ্যাটে ঢোকে না —
+               তাই আগে tg://resolve (সরাসরি বট-চ্যাটে ঢোকে), না হলে tg.openTelegramLink, শেষ ফলব্যাক নতুন-ট্যাব */
+            function openBotDeep(httpsUrl) {
+                let tgUrl = httpsUrl;
+                try { const u = new URL(httpsUrl); const dom = u.pathname.replace('/', ''); const st = u.searchParams.get('start') || u.searchParams.get('startapp'); tgUrl = 'tg://resolve?domain=' + dom + (st ? '&start=' + st : ''); } catch(e) {}
+                try { window.location.href = tgUrl; } catch(e) {}
+                setTimeout(function(){ try { if (tg.openTelegramLink) { tg.openTelegramLink(httpsUrl); } else { window.open(httpsUrl, '_blank'); } } catch(e) { try { window.open(httpsUrl, '_blank'); } catch(e2) {} } }, 800);
+            }
+            // 🔇 বটে নেওয়ার সময় কোনো ভাইব্রেশন নেই — ছোট ৩৫০ms অপেক্ষার পর সরাসরি বট-চ্যাট খোলে (ফাইল আগেই বটে ডেলিভারি হয়ে থাকে)
+            function openBotForFile() { setTimeout(function(){ openBotDeep(botFileLink); setTimeout(function(){ try { tg.close(); } catch(e) {} }, 900); }, 350); }
+
+            // 📡 সেন্ডিং-স্ক্রিন হেল্পার: ফাইল পাঠানোর সময় পুরো স্ক্রিনে "Sending File..." দেখায় (মালিকের স্ক্রিনশট অনুযায়ী)
+            function showSending() { const ov = document.getElementById('sendingOverlay'); if (!ov) return; document.getElementById('sendingOpenBtn').style.display = 'none'; document.getElementById('sendingTitle').innerText = 'Sending File...'; document.getElementById('sendingSub').innerText = 'Please wait, video is going to your bot inbox!'; ov.style.display = 'flex'; }
+            function hideSending() { const ov = document.getElementById('sendingOverlay'); if (ov) ov.style.display = 'none'; }
+
             async function sendFileRequest(fileId, fromGate) {
-                // 🔁 ডাবল-ট্যাপ গার্ড: "✅ আনলক করুন" বাটন দ্রুত দুইবার চাপলে দুটো /api/send গিয়ে
-                // একই ভিডিও দুইবার চলে আসত। এখন একটাই যাবে।
-                if (sendingLock) return;
-                sendingLock = true;
+                showSending();  // 📡 অ্যাডের কাউন্টডাউন শেষ হতেই / ডাউনলোড চাপতেই সাথে সাথে "Sending File..." স্ক্রিন
                 try {
-                    try {
-                        const res = await fetch('/api/send', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({userId: uid, movieId: fileId, initData: INIT_DATA})});
-                        const data = await res.json();
-                        if(data.ok) { closeModal('detailModal'); mountBannerSlot('bannerSuccess'); document.getElementById('successModal').style.display = 'flex'; fetchUserInfo(); }
-                        else if(data.code === 'start_first') {
-                            // নতুন ইউজার: গেট পাস হয়ে গেছে, এখন শুধু বটে START দিতে হবে — START চাপতেই বট ফাইল অটো পাঠাবে
-                            closeModal('detailModal'); showStartPrompt();
-                        }
-                        else if(data.gate_required) {
-                            // 🛡️ ভেরিফাইড গেট নেই — অ্যাড-গেট মোডাল (সার্ভারই সিদ্ধান্ত নেয়, ক্লায়েন্ট বাইপাস অসম্ভব)
-                            closeModal('detailModal');
-                            if (fromGate) tg.showAlert('⚠️ অ্যাড ভেরিফিকেশন পাওয়া যায়নি! আবার অ্যাড দেখে চেষ্টা করুন।');
-                            resetAdModal();
-                            document.getElementById('adModal').style.display = 'flex';
-                        }
-                        else { tg.showAlert("⚠️ Failed!"); }
-                    } catch(e) {}
-                } finally { sendingLock = false; }
+                    const res = await fetch('/api/send', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({userId: uid, movieId: fileId, initData: INIT_DATA})});
+                    const data = await res.json();
+                    if (data.ok) {
+                        // ✅ ফাইল বট-ইনবক্সে চলে গেছে → সরাসরি বট-চ্যাটে নিয়ে যাওয়া হবে + মিনি অ্যাপ অটো-ক্লোজ।
+                        botFileLink = 'https://t.me/' + BOT_USER;
+                        document.getElementById('sendingTitle').innerText = '✅ File Sent!';
+                        document.getElementById('sendingSub').innerText = 'Taking you to your bot inbox...';
+                        fetchUserInfo();
+                        setTimeout(function() { openBotForFile(); }, 1000);
+                        // 🛡️ ফলব্যাক: কোনো কারণে অটো-রিডাইরেক্ট না হলে ৩ সেকেন্ড পর ম্যানুয়াল "Open Bot" বাটন জেগে ওঠে
+                        setTimeout(function() { const ob = document.getElementById('sendingOpenBtn'); if (ob && document.getElementById('sendingOverlay').style.display !== 'none') ob.style.display = 'inline-block'; }, 3200);
+                    } else if (data.new_user) {
+                        // 🆕 বটকে এখনো START করেননি — টেলিগ্রামের নিয়মে বট নিজে থেকে ফাইল পাঠাতে পারে না।
+                        // সেন্ডিং-স্ক্রিন সরিয়ে "বটে যান + START" মোডাল: START চাপলেই ফাইলটা একা একা চলে আসবে (বট কোনো লেখা পাঠাবে না)।
+                        hideSending(); closeModal('detailModal'); showStartPrompt();
+                    } else if (data.gate_required) {
+                        /* 🛡️ ভেরিফাইড গেট নেই — অ্যাড-গেট মোডাল; অ্যালার্ট শুধু অ্যাড দেখা শেষ করে ফেল করলে */
+                        hideSending(); closeModal('detailModal');
+                        if (fromGate) tg.showAlert('⚠️ অ্যাড ভেরিফিকেশন পাওয়া যায়নি! আবার অ্যাড দেখে চেষ্টা করুন।');
+                        resetAdModal();
+                        document.getElementById('adModal').style.display = 'flex';
+                    } else { hideSending(); tg.showAlert("⚠️ Failed!"); }
+                } catch(e) {
+                    /* 🔧 নেটওয়ার্ক-ফেল → অ্যাড-গেট মোডালই দেখাও, ইউজার যেন আটকে না থাকে */
+                    hideSending();
+                    resetAdModal(); try { document.getElementById('adModal').style.display = 'flex'; } catch(e2) {}
+                }
             }
             async function loadFavorites() { const list = document.getElementById('movieListFav'); list.innerHTML = '<div class="skeleton"></div>'; try { const res = await fetch('/api/favs/' + uid); const data = await res.json(); userFavs = data.map(function(m) { return m._id; }); currentViewMovies = data; list.innerHTML = data.length > 0 ? data.map(function(m, index) { return createMovieCard(m, index); }).join('') : '<p style="text-align:center; color:#64748b; padding:30px;">কোনো ফেভারিট নেই!</p>'; } catch(e) {} }
             async function toggleFav(title, btnEl) { try { const res = await fetch('/api/fav/toggle', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({uid: uid, title: title, initData: INIT_DATA})}); const data = await res.json(); if(data.isFav) { btnEl.classList.add('active'); userFavs.push(title); } else { btnEl.classList.remove('active'); userFavs = userFavs.filter(function(t) { return t !== title; }); } } catch(e) {} }
@@ -2982,51 +3054,59 @@ async def self_pinger():
 # 🔒 সিকিউরিটি ফিক্স: আগে টেলিগ্রাম CDN-এ রিডাইরেক্ট করত — রিডাইরেক্ট URL-এ বট-টোকেন খোলা যেত!
 # এখন: একবার ডাউনলোড → ছোট থাম্বনেইল (max 480px JPEG) → ডিস্ক-ক্যাশ → ব্রাউজারে ৩০ দিনের ক্যাশ।
 # একই পোস্টারের বাইট বারবার সার্ভার থেকে যায় না — ব্যান্ডউইথ প্রায়-জিরো।
-POSTER_CACHE_DIR = "/tmp/bdv_posters"
-_IMG_CACHE_HEADERS = {"Cache-Control": "public, max-age=2592000, immutable"}  # ৩০ দিন
 _PLACEHOLDER_POSTER_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="330"><rect width="100%" height="100%" fill="#1e293b"/><text x="50%" y="50%" fill="#64748b" font-family="sans-serif" font-size="16" text-anchor="middle">BD Viral</text></svg>'
 
-def _svg_response(svg: str, status_code: int = 200):
-    return Response(content=svg, media_type="image/svg+xml", status_code=status_code)
+def _svg_response(svg: str) -> Response:
+    # 💰 প্লেসহোল্ডারেও ২৪-ঘণ্টার ব্রাউজার-ক্যাশ — বারবার রিকোয়েস্টই হবে না
+    return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
 
+# ==========================================
+# 💰💰 ব্যান্ডউইথ-জিরো পোস্টার সিস্টেম (Movie Box-এর সেম সিস্টেম — মালিকের নির্দেশ)
+# আগে: পোস্টার Pillow দিয়ে রিসাইজ হয়ে রেন্ডার সার্ভার দিয়েই স্ট্রিম হতো — প্রতিটি পোস্টারের
+# বাইট রেন্ডারের ব্যান্ডউইথ খেয়ে ফেলত (মাসে GB-গুলো)।
+# এখন: রেন্ডার থেকে যায় শুধু ~৩০০ বাইটের একটা 302 রিডাইরেক্ট — ছবির বাইট ব্রাউজার
+# সরাসরি টেলিগ্রামের নিজের সার্ভার (api.telegram.org) থেকে নেয়। রেন্ডারের ব্যান্ডউইথ = জিরো।
+# ==========================================
 @app.get("/api/image/{photo_id}")
-async def get_image(photo_id: str):
+async def get_image(photo_id: str, r: int = 0):
+    # r=1 → ক্যাশ-রিফ্রেশ: JS onerror রিট্রাই করলে নতুন getFile হয় (টেলিগ্রাম লিংক সাধারণত
+    # অনেকদিন বাঁচে; ১ ঘণ্টার গ্যারান্টির পরেও মরলে এই রিট্রাই-ই যত্ন নেয়)
     try:
-        disk_name = re.sub(r"[^A-Za-z0-9_-]", "_", photo_id) + ".jpg"
-        disk_path = os.path.join(POSTER_CACHE_DIR, disk_name)
-        if os.path.exists(disk_path):
-            return FileResponse(disk_path, media_type="image/jpeg", headers=_IMG_CACHE_HEADERS)
-        cache = await db.file_cache.find_one({"photo_id": photo_id})
+        if not photo_id or photo_id in ("null", "undefined", "None", "none"):
+            return _svg_response(_PLACEHOLDER_POSTER_SVG)
         now = datetime.datetime.utcnow()
-        if cache and cache.get("expires_at", now) > now: file_path = cache["file_path"]
+        cache = await db.file_cache.find_one({"photo_id": photo_id})
+        if r == 1 or not cache or cache.get("expires_at", now) <= now:
+            file_info = await bot.get_file(photo_id)
+            file_path = file_info.file_path
+            if not file_path:
+                return _svg_response(_PLACEHOLDER_POSTER_SVG)
+            await db.file_cache.update_one(
+                {"photo_id": photo_id},
+                {"$set": {"file_path": file_path, "expires_at": now + datetime.timedelta(hours=1)}},
+                upsert=True,
+            )
         else:
-            file_info = await bot.get_file(photo_id); file_path = file_info.file_path
-            await db.file_cache.update_one({"photo_id": photo_id}, {"$set": {"file_path": file_path, "expires_at": now + datetime.timedelta(hours=1)}}, upsert=True)
-        fname = (file_path or "").rsplit("/", 1)[-1]
-        ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
-        media = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}.get(ext, "")
-        if ext and not media: return _svg_response(_PLACEHOLDER_POSTER_SVG)  # ভিডিও/ডকুমেন্ট-ফাইল
-        if not media: media = "image/jpeg"
-        file_url = f"https://api.telegram.org/file/bot{TOKEN}/{file_path}"
-        async with aiohttp.ClientSession() as session:
-            async with session.get(file_url) as resp:
-                raw = await resp.read()
-        try:
-            import io
-            from PIL import Image
-            img = Image.open(io.BytesIO(raw)).convert("RGB")
-            img.thumbnail((480, 480))
-            buf = io.BytesIO(); img.save(buf, "JPEG", quality=72, optimize=True)
-            data = buf.getvalue()
-            try:
-                os.makedirs(POSTER_CACHE_DIR, exist_ok=True)
-                with open(disk_path, "wb") as f: f.write(data)
-            except Exception: pass
-            return Response(content=data, media_type="image/jpeg", headers=_IMG_CACHE_HEADERS)
-        except Exception:
-            # Pillow না থাকলে আসল বাইটসই — শুধু দিনভর ক্যাশ-হেডার দিয়ে
-            return Response(content=raw, media_type=media, headers={"Cache-Control": "public, max-age=86400"})
-    except: return _svg_response(_PLACEHOLDER_POSTER_SVG)
+            file_path = cache["file_path"]
+        # ছবি নয় (ভিডিও/ডকুমেন্ট/অডিও থাম্বনেইল) → প্লেসহোল্ডার; টোকেন-URL কোথাও যায় না
+        prefix = (file_path or "").split("/", 1)[0].lower()
+        if prefix in ("videos", "documents", "audios", "animations", "stickers", "video_notes"):
+            return _svg_response(_PLACEHOLDER_POSTER_SVG)
+        # 💰 ম্যাজিক লাইন: ছবির বাইট রেন্ডার দিয়ে যায় না — ব্রাউজার নিজেই টেলিগ্রাম CDN থেকে নেয়।
+        # 302 (স্থায়ী নয়) + ৬ ঘণ্টার ব্রাউজার-ক্যাশ → একই পোস্টারের রিকোয়েস্ট দিনে ৪-এর মতো।
+        # টেলিগ্রাম লিংক মরে গেলে (বিরল) JS onerror নিজেই ?r=1 দিয়ে ফ্রেশ লিংক নেয়।
+        return RedirectResponse(
+            f"https://api.telegram.org/file/bot{TOKEN}/{file_path}",
+            status_code=302,
+            headers={"Cache-Control": "public, max-age=21600"},
+        )
+    except Exception:
+        return _svg_response(_PLACEHOLDER_POSTER_SVG)
+
+@app.get("/api/poster.svg")
+async def poster_fallback_svg():
+    # JS ইমেজ-ফেইল ফলব্যাক — ইনলাইন SVG স্ট্রিং, প্রায় জিরো ব্যান্ডউইথ
+    return _svg_response(_PLACEHOLDER_POSTER_SVG)
 
 # ✅ Rate Limiter / Queue System added to prevent Telegram Ban
 send_semaphore = asyncio.Semaphore(20)
@@ -3077,10 +3157,17 @@ async def send_file(d: SendRequestModel):
             else:
                 caption = base_caption + f"\n\n⏳ সতর্কতা: সিকিউরিটির জন্য এই ভিডিওটি {del_minutes} মিনিট পর অটোমেটিক ডিলিট হয়ে যাবে!"
             
-            # শেয়ার ডিপ-লিংক বাটন: ফাইল মেসেজেই লিংক থাকবে — যে কেউ ক্লিক করে START চাপলে ফাইল অটো পাবে
-            file_kb = types.InlineKeyboardMarkup(inline_keyboard=[
-                [types.InlineKeyboardButton(text="🔗 শেয়ার লিংক — যে কেউ ক্লিক করলে মুভির পেজ খুলবে", url=f"https://t.me/{BOT_USER}?startapp={d.movieId}")],
-            ])
+            # 🔗 মালিকের নির্দেশ (Movie Box-এর সেম সিস্টেম): ফাইল পাঠানোর সময় সাথে শেয়ার-লিঙ্কও যাবে —
+            # ইউজার বন্ধুদের শেয়ার করলে বন্ধুও সেইম মুভির পেজে চলে আসবে
+            try:
+                _share_url = f"https://t.me/{BOT_USER}?startapp={d.movieId}"
+                _share_txt = "🎬 এই মুভিটা দেখুন! লিঙ্কে ক্লিক করলেই আমার মতো আপনিও এই মুভিটা দেখতে পারবেন 👇"
+                caption += "\n\n📌 আপনার বন্ধুদেরকে এই লিঙ্কটা শেয়ার করলে সে-ও আপনার মতন এই মুভিটা দেখতে পারবে।"
+                file_kb = types.InlineKeyboardMarkup(inline_keyboard=[[
+                    types.InlineKeyboardButton(text="📤 বন্ধুদের সাথে শেয়ার করুন",
+                        url="https://t.me/share/url?url=" + urllib.parse.quote_plus(_share_url) + "&text=" + urllib.parse.quote_plus(_share_txt))]])
+            except Exception:
+                file_kb = None
             sent_msg = None
             try:
                 if m.get("file_type") == "video": 
@@ -3094,10 +3181,10 @@ async def send_file(d: SendRequestModel):
                 else: 
                     sent_msg = await bot.send_document(d.userId, m['file_id'], caption=caption, parse_mode="HTML", protect_content=is_protected, reply_markup=file_kb)
             except TelegramForbiddenError:
-                # নতুন ইউজার: Telegram নিয়মে বট একবার START না দেওয়া ইউজারকে ফাইল পাঠাতে পারে না।
-                # অ্যাড গেট ততক্ষণে পাস হয়ে গেছে (ইনকাম গোনা) — অ্যাপ এখন ইউজারকে বট চ্যাটে নিয়ে যাবে
-                # (?start=<movieId>), START চাপতেই /start হ্যান্ডলার ফাইল সাথে সাথে পাঠিয়ে দেবে।
-                return {"ok": False, "code": "start_first", "movie_id": d.movieId}
+                # 🆕 নতুন ইউজার: Telegram নিয়মে বট একবার START না দেওয়া ইউজারকে ফাইল পাঠাতে পারে না।
+                # অ্যাড গেট ততক্ষণে পাস হয়ে গেছে (ইনকাম গোনা) — অ্যাপ এখন "বটে যান + START" মোডাল দেখাবে
+                # (Movie Box-এর সেম সিস্টেম): START চাপতেই /start হ্যান্ডলার ফাইল সাইলেন্টলি পাঠিয়ে দেবে।
+                return {"ok": False, "new_user": True, "bot_username": BOT_USER, "movie_id": d.movieId}
             
             if sent_msg:
                 await db.movies.update_one({"_id": ObjectId(d.movieId)}, {"$inc": {"clicks": 1}})
