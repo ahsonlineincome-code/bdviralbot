@@ -79,6 +79,140 @@ banned_cache = set()
 broadcast_queue = asyncio.Queue()
 
 # ==========================================
+# 🛡️ S1: MongoDB-ব্যাকড আপলোড-সেশন (Movie Box-এর সেম সিস্টেম — রিস্টার্ট-প্রুফ FSM)
+# আগে: আপলোডের সব অবস্থা শুধু মেমরিতে (MemoryStorage) থাকত — Render-এ রিডিপ্লয়/রিস্টার্ট
+# হলেই স্টেট মুছে যেত → অ্যাডমিনের পরের মেসেজ (যেমন কোয়ালিটির "480p") কোনো হ্যান্ডলারই ধরত
+# না, আর চলমান আপলোডের বাটনগুলো মৃত হয়ে যেত ("উল্টাপাল্টা কাজ করে" রিপোর্টের মূল কারণ)।
+# এখন: প্রতিটি ধাপে সেশন MongoDB-তে (এই বটের নিজের vb_upload_sessions) সেভ হয় —
+# রিস্টার্টের পরেও আপলোড হুবহু সেই ধাপ থেকে চলে।
+# ==========================================
+UPLOAD_SESSION_TTL_MIN = 120  # ২ ঘণ্টার বেশি পুরনো সেশন = মেয়াদোত্তীর্ণ
+
+async def _sess_save(uid: int, step: str, data: dict):
+    try:
+        _safe = {k: v for k, v in (data or {}).items()
+                 if v is None or isinstance(v, (str, int, float, bool, list, dict))}
+        await db.vb_upload_sessions.update_one(
+            {"uid": uid},
+            {"$set": {"uid": uid, "step": step, "data": _safe, "updated_at": datetime.datetime.utcnow()}},
+            upsert=True)
+    except Exception as _e:
+        print(f"⚠️ upload_session save failed (বট তবুও চলবে): {_e}")
+
+async def _sess_get(uid: int):
+    """বেঁচে থাকা (ফ্রেশ) সেশন থাকলে (step, data) ফেরত; নাহলে None"""
+    try:
+        doc = await db.vb_upload_sessions.find_one({"uid": uid})
+        if not doc or not doc.get("step"): return None
+        if doc.get("updated_at") and doc["updated_at"] < datetime.datetime.utcnow() - datetime.timedelta(minutes=UPLOAD_SESSION_TTL_MIN):
+            return None
+        return doc["step"], dict(doc.get("data") or {})
+    except Exception:
+        return None
+
+async def _sess_delete(uid: int):
+    try:
+        await db.vb_upload_sessions.delete_one({"uid": uid})
+    except Exception:
+        pass
+
+_STEP_NAMES = {
+    "waiting_for_photo": "পোস্টার",
+    "waiting_for_title": "মুভির নাম",
+    "waiting_for_quality": "কোয়ালিটি/এপিসোড",
+    "waiting_for_more_file": "পরবর্তী ফাইল",
+    "waiting_for_more_quality": "কোয়ালিটি/এপিসোড",
+    "waiting_for_action": "অ্যাকশন-বাটন",
+}
+
+# 🛡️ রিস্টার্ট-রিজিউম রাউটার: FSM-স্টেট খালি কিন্তু Mongo-সেশন বেঁচে থাকলে অ্যাডমিনের
+# মেসেজ সঠিক ধাপেই রুট হয় — আপলোড মাঝপথে রিস্টার্ট হলেও আর কোনোদিন ভুল হ্যান্ডলারে
+# গিয়ে উল্টাখালি উত্তর আসবে না।
+async def _try_resume_flow(m: types.Message, state: FSMContext) -> bool:
+    if m.from_user.id not in admin_cache: return False
+    if await state.get_state() is not None: return False
+    sess = await _sess_get(m.from_user.id)
+    if not sess: return False
+    step, data = sess
+    q = (m.text or "").strip()
+    if step == "waiting_for_photo":
+        if m.photo:
+            await state.set_state(AdminStates.waiting_for_photo)
+            await state.update_data(**data)
+            await receive_movie_photo(m, state)
+            return True
+        if q.lower() == "/skip":
+            await state.set_state(AdminStates.waiting_for_photo)
+            await state.update_data(**data)
+            await skip_movie_photo(m, state)
+            return True
+        await m.answer("⚠️ আপলোড এখনো চলছে — এই ধাপে <b>পোস্টার ছবি</b> পাঠান, ছাড়া এগোতে চাইলে <b>/skip</b> লিখুন (বাতিল: /cancel)।", parse_mode="HTML")
+        return True
+    if step == "waiting_for_more_file":
+        if m.video or m.document:
+            return False  # ভিডিও/ডকুমেন্ট receive_movie_file-এর রিজিউম-হুকেই সামলানো হয়
+        await m.answer("⚠️ আপলোড এখনো চলছে — এই ধাপে <b>পরবর্তী ভিডিও/ডকুমেন্ট ফাইল</b> পাঠান (বাতিল: /cancel)।", parse_mode="HTML")
+        return True
+    if step == "action_menu":
+        await m.answer("⚠️ আপলোড প্রায় শেষ — উপরের <b>অ্যাকশন-বাটন</b> (Log Only / Broadcast / Add File) ক্লিক করুন (বাতিল: /cancel)।", parse_mode="HTML")
+        return True
+    _text_handlers = {
+        "waiting_for_title": receive_movie_title,
+        "waiting_for_quality": receive_movie_quality,
+        "waiting_for_more_quality": receive_more_quality,
+    }
+    h = _text_handlers.get(step)
+    if h and q:
+        await state.set_state(getattr(AdminStates, step))
+        await state.update_data(**data)
+        await h(m, state)
+        return True
+    return False
+
+# ==========================================
+# 🛡️ S2: পোলিং-লিজ (Movie Box-এর সেম সিস্টেম — এই বটের নিজের vb_poll_lock)
+# একই টোকেনে একসাথে দুইটা ইনস্ট্যান্স (ডিপ্লয়-ওভারল্যাপ) getUpdates-এর জন্য লড়াই করলে
+# আপডেট এলোমেলো ভাগ হয় → "মাঝে মাঝে উল্টাপাল্টা", ডাবল-প্রম্পট, বাটন মৃত্যু, /start মৃত্যু।
+# লিজ মানে: যে ইনস্ট্যান্স ২৫ সেকেন্ডের ভেতরে নিজেকে রিফ্রেশ করছে শুধু সে-ই পোল করবে;
+# পুরনো ইনস্ট্যান্স মরে গেলে (রিডিপ্লয়ে) লিজ স্টেল হয়ে ১০ সেকেন্ডের মধ্যে নতুন ইনস্ট্যান্স নেয়।
+# ==========================================
+_INSTANCE_ID = secrets.token_hex(6)
+_LEASE_SEC = 25
+
+async def _lease_try_acquire() -> bool:
+    try:
+        now = datetime.datetime.utcnow()
+        doc = await db.vb_poll_lock.find_one({"_id": "poll"})
+        if doc and doc.get("holder") != _INSTANCE_ID and doc.get("at") and doc.get("at") > now - datetime.timedelta(seconds=_LEASE_SEC):
+            return False
+        await db.vb_poll_lock.update_one({"_id": "poll"}, {"$set": {"holder": _INSTANCE_ID, "at": now}}, upsert=True)
+        return True
+    except Exception:
+        return True  # Mongo-সমস্যা → আগের আচরণই (পোলিং কখনো বন্ধ হবে না)
+
+async def _lease_refresh_loop(stop_evt: asyncio.Event):
+    while not stop_evt.is_set():
+        try:
+            r = await db.vb_poll_lock.update_one({"_id": "poll", "holder": _INSTANCE_ID}, {"$set": {"at": datetime.datetime.utcnow()}})
+            if r.modified_count == 0:
+                stop_evt.set()  # লিজ অন্য ইনস্ট্যান্স নিয়ে ফেলেছে → আমার পোলিং থামা উচিত
+                try: await dp.stop_polling()
+                except Exception: pass
+                return
+        except Exception:
+            pass
+        try:
+            await asyncio.wait_for(stop_evt.wait(), timeout=8)
+        except asyncio.TimeoutError:
+            pass
+
+async def _lease_release():
+    try:
+        await db.vb_poll_lock.delete_one({"_id": "poll", "holder": _INSTANCE_ID})
+    except Exception:
+        pass
+
+# ==========================================
 # 2. FSM States
 # ==========================================
 class AdminStates(StatesGroup):
@@ -87,8 +221,9 @@ class AdminStates(StatesGroup):
     waiting_for_photo = State()
     waiting_for_title = State()
     waiting_for_quality = State() 
-    waiting_for_year = State()
-    waiting_for_cats = State()
+    waiting_for_more_file = State()      # 🆕 মাল্টি-কোয়ালিটি লুপ: পরবর্তী ফাইল (Movie Box-এর সেম সিস্টেম)
+    waiting_for_more_quality = State()   # 🆕 মাল্টি-কোয়ালিটি লুপ: নতুন ফাইলের কোয়ালিটি/এপিসোড
+    waiting_for_action = State()         # 🆕 অ্যাকশন-বাটন (Log/Broadcast/Add File) অপেক্ষা
     waiting_for_upc_photo = State()
     waiting_for_upc_title = State()
     waiting_for_upc_date = State()
@@ -142,6 +277,12 @@ async def init_db():
     await db.users.create_index("joined_at")
     await db.users.create_index("last_active")
     await db.payments.create_index("trx_id", unique=True)
+    # 🗳️ রেটিং পোল (Movie Box-এর সেম সিস্টেম — এই বটের নিজের vb_votes): ইউনিক ইনডেক্স = এক ইউজার এক ভোট
+    await db.vb_votes.create_index([("title", 1), ("uid", 1)], unique=True)
+    await db.vb_votes.create_index("title")
+    # 🛡️ রিস্টার্ট-প্রুফ আপলোড-সেশন (এই বটের নিজের vb_upload_sessions — ৩ ঘণ্টা পর মঙ্গো নিজেই পুরনো সেশন মুছে ফেলে)
+    await db.vb_upload_sessions.create_index("uid", unique=True)
+    await db.vb_upload_sessions.create_index("updated_at", expireAfterSeconds=60 * 60 * 3)
     # অ্যাড ক্লিক ট্র্যাকিং (কোন স্লটে/লিংকে ক্লিক হচ্ছে তার হিসাব)
     await db.ad_clicks.create_index([("user_id", 1), ("clicked_at", -1)])
     await db.ad_clicks.create_index("clicked_at")
@@ -560,13 +701,13 @@ async def auto_delete_worker():
 async def auto_lock_worker():
     while True:
         try:
-            # ২৪ ঘণ্টা আগের সময় বের করা হচ্ছে
+            # ২৪ ঘণ্টা আগের সময় বের করা হচ্ছে
             expire_time = datetime.datetime.utcnow() - datetime.timedelta(hours=24)
             
             # ডেটাবেস থেকে ২৪ ঘণ্টা আগে আনলক করা মুভিগুলো ডিলিট করা হচ্ছে
             result = await db.user_unlocks.delete_many({"unlocked_at": {"$lte": expire_time}})
             
-            # কনসোলে লগ দেখানোর জন্য (প্রয়োজন না হলে রাখতে পারেন)
+            # কনসোলে লগ দেখানোর জন্য (প্রয়োজন না হলে রাখতে পারেন)
             if result.deleted_count > 0:
                 print(f"🔒 Auto-locked {result.deleted_count} movies (24 hrs expired).")
         except Exception as e:
@@ -575,7 +716,7 @@ async def auto_lock_worker():
         # প্রতি ১ ঘণ্টা পর পর চেক করবে
         await asyncio.sleep(3600)
 
-# নতুন কিউ ওয়ার্কার (ব্রডকাস্ট একটি একটি করে পাঠাবে)
+# নতুন কিউ ওয়ার্কার (ব্রডকাস্ট একটি একটি করে পাঠাবে)
 async def broadcast_queue_worker():
     while True:
         try:
@@ -640,7 +781,7 @@ async def start_cmd(message: types.Message, state: FSMContext):
 async def _start_flow(message: types.Message, state: FSMContext):
     uid = message.from_user.id
     if uid in banned_cache:
-        return await message.answer("🚫 আপনাকে ব্যান করা হয়েছে।", parse_mode="HTML")
+        return await message.answer("🚫 আপনাকে ব্যান করা হয়েছে।", parse_mode="HTML")
         
     await state.clear()
     now = datetime.datetime.utcnow()
@@ -805,7 +946,7 @@ async def reply_to_user_callback(c: types.CallbackQuery, state: FSMContext):
     user_id = int(c.data.split("_")[1])
     await state.set_state(AdminStates.waiting_for_reply)
     await state.update_data(reply_user_id=user_id)
-    await c.message.answer("✍️ আপনার মেসেজ লিখুন (রিপ্লাই দেওয়ার জন্য):")
+    await c.message.answer("✍️ আপনার মেসেজ লিখুন (রিপ্লাই দেওয়ার জন্য):")
     await c.answer()
 
 @dp.message(AdminStates.waiting_for_reply)
@@ -816,9 +957,9 @@ async def send_reply_to_user(m: types.Message, state: FSMContext):
     if user_id:
         try:
             await m.copy_to(chat_id=user_id)
-            await m.answer("✅ রিপ্লাই পাঠানো হয়েছে!")
+            await m.answer("✅ রিপ্লাই পাঠানো হয়েছে!")
         except:
-            await m.answer("❌ রিপ্লাই পাঠাতে ব্যর্থ হয়েছে।")
+            await m.answer("❌ রিপ্লাই পাঠাতে ব্যর্থ হয়েছে।")
 
 # ==========================================
 # 7. Admin Commands & Movie Upload
@@ -827,7 +968,8 @@ async def send_reply_to_user(m: types.Message, state: FSMContext):
 async def cancel_cmd(m: types.Message, state: FSMContext):
     if m.from_user.id not in admin_cache: return
     await state.clear()
-    await m.answer("❌ বর্তমান প্রসেস বাতিল করা হয়েছে!", parse_mode="HTML")
+    await _sess_delete(m.from_user.id)   # 🛡️ রিস্টার্ট-প্রুফ সেশনও বাতিল — পুরনো ধাপে আর কোনোদিন আটকে থাকবে না
+    await m.answer("❌ বর্তমান প্রসেস বাতিল করা হয়েছে! এখন নতুন ফাইল পাঠিয়ে আবার আপলোড শুরু করতে পারেন।", parse_mode="HTML")
 
 @dp.message(Command("protect"))
 async def toggle_protect(m: types.Message):
@@ -837,7 +979,7 @@ async def toggle_protect(m: types.Message):
     new_status = not current
     await db.settings.update_one({"id": "protect_content"}, {"$set": {"status": new_status}}, upsert=True)
     status_text = "অন 🔒" if new_status else "অফ 🔓"
-    await m.answer(f"✅ ফরোয়ার্ড প্রোটেকশন এখন <b>{status_text}</b>", parse_mode="HTML")
+    await m.answer(f"✅ ফরোয়ার্ড প্রোটেকশন এখন <b>{status_text}</b>", parse_mode="HTML")
 
 @dp.message(Command("setadcount"))
 async def set_ad_count(m: types.Message):
@@ -883,7 +1025,7 @@ async def set_delete_time(m: types.Message):
     try:
         minutes = int(m.text.split()[1])
         await db.settings.update_one({"id": "del_time"}, {"$set": {"minutes": minutes}}, upsert=True)
-        await m.answer(f"✅ অটো-ডিলিট টাইম <b>{minutes} মিনিট</b> এ সেট করা হয়েছে।", parse_mode="HTML")
+        await m.answer(f"✅ অটো-ডিলিট টাইম <b>{minutes} মিনিট</b> এ সেট করা হয়েছে।", parse_mode="HTML")
     except: await m.answer("⚠️ /settime 60 (মিনিট লিখুন)", parse_mode="HTML")
 
 @dp.message(Command("addadultlink"))
@@ -1023,7 +1165,7 @@ async def set_tg_link(m: types.Message):
     try:
         link = m.text.split(" ", 1)[1].strip()
         await db.settings.update_one({"id": "tg_link"}, {"$set": {"url": link}}, upsert=True)
-        await m.answer("✅ টেলিগ্রাম চ্যানেল লিংক আপডেট হয়েছে।", parse_mode="HTML")
+        await m.answer("✅ টেলিগ্রাম চ্যানেল লিংক আপডেট হয়েছে।", parse_mode="HTML")
     except: await m.answer("⚠️ /settg https://t.me/...", parse_mode="HTML")
 
 @dp.message(Command("delmovie"))
@@ -1032,8 +1174,8 @@ async def del_movie_cmd(m: types.Message):
     try:
         title = m.text.split(" ", 1)[1].strip()
         result = await db.movies.delete_many({"title": title})
-        if result.deleted_count > 0: await m.answer(f"✅ '<b>{title}</b>' ডিলিট হয়েছে!", parse_mode="HTML")
-        else: await m.answer("⚠️ পাওয়া যায়নি")
+        if result.deleted_count > 0: await m.answer(f"✅ '<b>{title}</b>' ডিলিট হয়েছে!", parse_mode="HTML")
+        else: await m.answer("⚠️ পাওয়া যায়নি")
     except: await m.answer("⚠️ /delmovie মুভির নাম", parse_mode="HTML")
 
 @dp.message(Command("addvip"))
@@ -1049,7 +1191,7 @@ async def add_vip_cmd(m: types.Message):
         current_vip = user.get("vip_until", now)
         if current_vip < now: current_vip = now
         await db.users.update_one({"user_id": target_uid}, {"$set": {"vip_until": current_vip + datetime.timedelta(days=days)}})
-        await m.answer(f"✅ <code>{target_uid}</code> কে {days} দিনের VIP দেওয়া হয়েছে!", parse_mode="HTML")
+        await m.answer(f"✅ <code>{target_uid}</code> কে {days} দিনের VIP দেওয়া হয়েছে!", parse_mode="HTML")
     except: await m.answer("⚠️ /addvip ID দিন", parse_mode="HTML")
 
 @dp.message(Command("addupcoming"))
@@ -1075,102 +1217,314 @@ async def receive_upc_date(m: types.Message, state: FSMContext):
     data = await state.get_data()
     await state.clear()
     await db.upcoming.insert_one({"title": data["title"], "photo_id": data["photo_id"], "release_date": m.text.strip()})
-    await m.answer(f"🌟 <b>{data['title']}</b> আপকামিং লিস্টে যুক্ত হয়েছে!", parse_mode="HTML")
+    await m.answer(f"🌟 <b>{data['title']}</b> আপকামিং লিস্টে যুক্ত হয়েছে!", parse_mode="HTML")
+
+# 🛡️ রিস্টার্ট-রিজিউম রাউটার (Movie Box-এর সেম সিস্টেম): FSM খালি কিন্তু Mongo-সেশন বেঁচে
+# থাকলে অ্যাডমিনের টেক্সট সঠিক ধাপেই রুট হয় — কোয়ালিটির "480p" কোনোদিন ভুল জায়গায় গিয়ে
+# উল্টাখালি উত্তর পাবে না। সেশন না থাকলে চুপচাপ পাস (আগের আচরণ হুবহু)।
+@dp.message(StateFilter(None), F.text, lambda m: m.chat.type == "private" and m.from_user.id in admin_cache and not (m.text or "").startswith("/"))
+async def admin_resume_router(m: types.Message, state: FSMContext):
+    await _try_resume_flow(m, state)
 
 # ==========================================
-# 7.5 Single Movie Upload
+# 7.5 🆕 মাল্টি-কোয়ালিটি মুভি আপলোড (Movie Box-এর সেম সিস্টেম — মালিকের নির্দেশ)
+#   ফাইল#1 → পোস্টার → টাইটেল → কোয়ালিটি → "আরও কোয়ালিটি/এপিসোড যোগ করুন / পরবর্তী" বাটন →
+#   "আরও" চাপলে: পরবর্তী ফাইল শেয়ার → তার কোয়ালিটি লিখুন → আবার সেই বাটন (লুপ);
+#   "পরবর্তী" চাপলে: সরাসরি অ্যাকশন-মেনু (Log Only / Broadcast & Log / Add File Only)।
+#   ⚠️ এই বটে সাল বা ক্যাটাগরি ধাপ নেই (মালিকের নির্দেশ: ভাইরাল বক্সে কোনো সাল আসবে না)।
+#   সব ফাইল একই টাইটেলে আলাদা আলাদা ডক হিসেবে জমে — ওয়েব অ্যাপ টাইটেল-গ্রুপ করে
+#   সব কোয়ালিটির ডাউনলোড বাটন একসাথে দেখায় (আগে থেকেই সাপোর্টেড)।
+# ⚠️ receive_more_file অবশ্যই receive_movie_file-এর আগে রেজিস্টার হতে হবে —
+#   নাহলে লুপের নতুন ফাইল "অন্য প্রসেসে আটকে আছেন" ওয়ার্নিং খেয়ে যাবে।
 # ==========================================
-@dp.message(F.content_type.in_({'video', 'document'}), lambda m: m.from_user.id in admin_cache)
-async def receive_movie_file(m: types.Message, state: FSMContext):
-    current_state = await state.get_state()
-    if current_state is not None:
-        await m.answer("⚠️ আপনি অন্য একটি প্রসেসে আটকে আছেন! আগে /cancel করুন।", parse_mode="HTML")
+async def safe_edit(c: types.CallbackQuery, text: str, reply_markup=None, alert: str = "✅ হয়ে গেছে!"):
+    """🛡️ বুলেট-প্রুফ বাটন-এডিট (Movie Box-এর সেম ফিক্স): edit ব্যর্থ হলে (পুরনো মেসেজ/নেটওয়ার্ক-ঝামেলা)
+    নতুন মেসেজ পাঠায় — বাটন কখনো সাইলেন্ট-ফেইল করে না, স্পিনারও আর আটকে থাকে না ("বাটন কাজ করছে না" ফিক্স)"""
+    try:
+        await c.message.edit_text(text, reply_markup=reply_markup, parse_mode="HTML")
+    except Exception:
+        try:
+            await bot.send_message(c.from_user.id, text, reply_markup=reply_markup, parse_mode="HTML")
+        except Exception: pass
+    try: await c.answer(alert)
+    except Exception: pass
+
+def _post_quals(data):
+    """🆕 আপলোডের সব ফাইলের কোয়ালিটি/এপিসোড লিস্ট (পুরনো এক-ফাইল ডেটার সাথেও সামঞ্জস্য)"""
+    files = data.get("files") or []
+    quals = [f.get("quality") for f in files if f.get("quality")]
+    if not quals and data.get("quality"): quals = [data["quality"]]
+    return quals or ["HD"]
+
+def _is_series_quals(quals):
+    """কোয়ালিটি টোকেনগুলো পর্ব-ধাঁচের (EP/AP) কিনা — হলে ক্যাপশনে 'Episodes', নাহলে 'Quality'"""
+    return any(re.search(r"(?i)(?:\bep|\bap|episode)", t or "") for t in (quals or []))
+
+@dp.message(AdminStates.waiting_for_more_file, F.content_type.in_({'video', 'document'}))
+async def receive_more_file(m: types.Message, state: FSMContext):
+    fid = m.video.file_id if m.video else m.document.file_id
+    ftype = "video" if m.video else "document"
+    data = await state.get_data()
+    files = data.get("files") or []
+    files.append({"file_id": fid, "file_type": ftype, "quality": None})
+    await state.update_data(files=files, file_id=fid, file_type=ftype)
+    await state.set_state(AdminStates.waiting_for_more_quality)
+    await _sess_save(m.from_user.id, "waiting_for_more_quality", await state.get_data())
+    await m.answer(f"✅ ফাইল পেয়েছি — এখন মোট <b>{len(files)}টি</b> ফাইল। এবার এই ফাইলের <b>কোয়ালিটি বা এপিসোড</b> লিখুন।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_more_file)
+async def fallback_more_file(m: types.Message):
+    await m.answer("⚠️ শুধুমাত্র <b>ভিডিও/ডকুমেন্ট ফাইল</b> পাঠান। বাতিল করতে /cancel লিখুন।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_more_quality, F.text)
+async def receive_more_quality(m: types.Message, state: FSMContext):
+    q = m.text.strip()
+    if q.startswith("/"):
+        await m.answer("⚠️ কমান্ড এখানে চলবে না — কোয়ালিটি/এপিসোডের নাম লিখুন, অথবা বাতিল করতে /cancel দিন।", parse_mode="HTML")
         return
+    data = await state.get_data()
+    files = data.get("files") or []
+    if files: files[-1]["quality"] = q
+    await state.update_data(files=files, quality=q)
+    await _sess_save(m.from_user.id, "waiting_for_more_quality", await state.get_data())
+    quals = [f.get("quality") or "?" for f in files]
+    builder = InlineKeyboardBuilder()
+    builder.button(text="➕ আরও কোয়ালিটি/এপিসোড যোগ করুন", callback_data="more_quality")
+    builder.button(text="➡️ পরবর্তী", callback_data="quality_done")
+    builder.adjust(1)
+    await m.answer(
+        f"✅ যোগ হয়েছে: <b>{', '.join(quals)}</b>\n\nআপনি কি <b>আরও কোয়ালিটি/এপিসোড যোগ</b> করতে চান, নাকি <b>পরবর্তী</b> ধাপে যেতে চান?",
+        reply_markup=builder.as_markup(), parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_more_quality)
+async def fallback_more_quality(m: types.Message):
+    await m.answer("⚠️ দয়া করে <b>কোয়ালিটি/এপিসোড (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
+
+# 🛡️ StateFilter(None) আবশ্যক (Movie Box-এর সেম ফিক্স): এই হ্যান্ডলার শুধু ফ্রেশ-আপলোড শুরু করবে
+# (কোনো প্রসেসে না থাকা অবস্থায়)। আগে state-ফিল্টার ছিল না — অ্যাডমিন যেকোনো ধাপে/ব্রডকাস্টে
+# (এমনকি /cast-এর পোস্ট হিসেবে!) ভিডিও পাঠালে এই হ্যান্ডলারই আগে ধরে নিয়ে "অন্য প্রসেসে আটকে
+# আছেন" ওয়ার্নিং দিত → "ফাইল দিলেই ভুল মেসেজ" রিপোর্টের মূল কারণ ছিল এটাই।
+@dp.message(StateFilter(None), F.content_type.in_({'video', 'document'}), lambda m: m.from_user.id in admin_cache)
+async def receive_movie_file(m: types.Message, state: FSMContext):
+    # 🛡️ রিস্টার্ট-রিজিউম: FSM খালি হলেও Mongo-সেশন বেঁচে থাকলে ফ্লো সেখান থেকেই চলবে
+    if m.from_user.id in admin_cache:
+        sess = await _sess_get(m.from_user.id)
+        if sess:
+            step, sdata = sess
+            if step == "waiting_for_more_file":
+                # মাল্টি-কোয়ালিটি লুপের "পরবর্তী ফাইল" ধাপ ছিল → নতুন আপলোড নয়, লুপটাই চলবে
+                await state.set_state(AdminStates.waiting_for_more_file)
+                await state.update_data(**sdata)
+                await receive_more_file(m, state)
+                return
+            await m.answer(
+                f"⚠️ একটা আপলোড/প্রসেস এখনো চলছে — এখন <b>{_STEP_NAMES.get(step, step)}</b> ধাপে আছেন।\n\n"
+                f"আগে সেটা শেষ করুন, অথবা নতুন করে শুরু করতে <b>/cancel</b> দিয়ে বাতিল করে আবার ফাইল পাঠান।", parse_mode="HTML")
+            return
     fid = m.video.file_id if m.video else m.document.file_id
     ftype = "video" if m.video else "document"
     await state.set_state(AdminStates.waiting_for_photo)
-    await state.update_data(file_id=fid, file_type=ftype)
-    await m.answer("✅ ফাইল পেয়েছি! এবার <b>পোস্টার</b> পাঠান।", parse_mode="HTML")
+    await state.update_data(file_id=fid, file_type=ftype, categories=[])
+    await _sess_save(m.from_user.id, "waiting_for_photo", await state.get_data())
+    await m.answer("✅ ফাইল পেয়েছি! এবার মুভির <b>পোস্টার/ছবি</b> পাঠান (পোস্টার ছাড়া আপলোড করতে চাইলে <b>/skip</b> লিখুন)।", parse_mode="HTML")
 
 @dp.message(AdminStates.waiting_for_photo, F.photo)
 async def receive_movie_photo(m: types.Message, state: FSMContext):
     await state.update_data(photo_id=m.photo[-1].file_id)
     await state.set_state(AdminStates.waiting_for_title)
+    await _sess_save(m.from_user.id, "waiting_for_title", await state.get_data())
     await m.answer("✅ এবার <b>মুভি/সিরিজের নাম</b> লিখুন।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_photo, Command("skip"))
+async def skip_movie_photo(m: types.Message, state: FSMContext):
+    # 🆗 পোস্টার ঐচ্ছিক: /skip দিলে ছবি ছাড়াই পরের ধাপে যাওয়া যায়
+    # (পোস্টার না থাকলে লগ চ্যানেলে/ব্রডকাস্টে ছবির বদলে টেক্সট পোস্ট যাবে)
+    await state.update_data(photo_id=None)
+    await state.set_state(AdminStates.waiting_for_title)
+    await _sess_save(m.from_user.id, "waiting_for_title", await state.get_data())
+    await m.answer("✅ পোস্টার ছাড়াই এগোনো হচ্ছে। এবার <b>মুভি/সিরিজের নাম</b> লিখুন।", parse_mode="HTML")
 
 @dp.message(AdminStates.waiting_for_photo)
 async def fallback_photo(m: types.Message):
-    await m.answer("⚠️ পোস্টার হিসেবে শুধুমাত্র <b>ছবি (Photo)</b> পাঠান। ফাইল হিসেবে পাঠাবেন না। অথবা /cancel লিখুন।", parse_mode="HTML")
+    await m.answer("⚠️ পোস্টার হিসেবে শুধুমাত্র <b>ছবি (Photo)</b> পাঠান, অথবা <b>/skip</b> লিখে পোস্টার ছাড়া এগিয়ে যান। বাতিল করতে /cancel লিখুন।", parse_mode="HTML")
 
 @dp.message(AdminStates.waiting_for_title, F.text)
 async def receive_movie_title(m: types.Message, state: FSMContext):
-    await state.update_data(title=m.text.strip())
+    q = m.text.strip()
+    if q.startswith("/"):
+        await m.answer("⚠️ কমান্ড এখানে চলবে না — মুভির নাম লিখুন, অথবা বাতিল করতে /cancel দিন।", parse_mode="HTML")
+        return
+    await state.update_data(title=q)
     await state.set_state(AdminStates.waiting_for_quality)
-    await m.answer("✅ এবার <b>এপিসোড বা কোয়ালিটি</b> লিখুন।", parse_mode="HTML")
+    await _sess_save(m.from_user.id, "waiting_for_quality", await state.get_data())
+    await m.answer("✅ এবার <b>এপিসোড বা কোয়ালিটি</b> লিখুন।", parse_mode="HTML")
 
 @dp.message(AdminStates.waiting_for_title)
 async def fallback_title(m: types.Message):
-    await m.answer("⚠️ দয়া করে <b>মুভির নাম (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
+    await m.answer("⚠️ দয়া করে <b>মুভির নাম (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
 
 @dp.message(AdminStates.waiting_for_quality, F.text)
 async def receive_movie_quality(m: types.Message, state: FSMContext):
-    await state.update_data(quality=m.text.strip())
-    
+    # 🆕 মাল্টি-কোয়ালিটি: প্রথম ফাইল+কোয়ালিটি files-লিস্টে বসে, তারপর বাটন —
+    # "আরও কোয়ালিটি যোগ করুন" (নতুন ফাইল) অথবা "পরবর্তী" (অ্যাকশন-মেনু)।
+    q = m.text.strip()
+    if q.startswith("/"):
+        await m.answer("⚠️ কমান্ড এখানে চলবে না — কোয়ালিটি/এপিসোডের নাম লিখুন, অথবা বাতিল করতে /cancel দিন।", parse_mode="HTML")
+        return
+    data = await state.get_data()
+    files = [{"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": q}]
+    await state.update_data(files=files, quality=q)
+    await _sess_save(m.from_user.id, "waiting_for_quality", await state.get_data())
     builder = InlineKeyboardBuilder()
-    builder.button(text="🚀 New Movie (Broadcast & Log)", callback_data="action_new_bcast")
-    builder.button(text="➕ Add File Only (No Broadcast)", callback_data="action_add_file")
+    builder.button(text="➕ আরও কোয়ালিটি/এপিসোড যোগ করুন", callback_data="more_quality")
+    builder.button(text="➡️ পরবর্তী", callback_data="quality_done")
     builder.adjust(1)
     await m.answer(
-        "✅ সব তথ্য নেওয়া হয়েছে!\n\n👇 এখন আপনি কি করতে চান তা নিচের যেকোনো একটি বাটনে ক্লিক করে নির্বাচন করুন:",
-        reply_markup=builder.as_markup(),
-        parse_mode="HTML"
-    )
+        f"✅ যোগ হয়েছে: <b>{q}</b>\n\nআপনি কি <b>আরও কোয়ালিটি/এপিসোড যোগ</b> করতে চান, নাকি <b>পরবর্তী</b> ধাপে যেতে চান?",
+        reply_markup=builder.as_markup(), parse_mode="HTML")
 
 @dp.message(AdminStates.waiting_for_quality)
 async def fallback_quality(m: types.Message):
-    await m.answer("⚠️ দয়া করে <b>কোয়ালিটি (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
+    await m.answer("⚠️ দয়া করে <b>কোয়ালিটি (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
 
-@dp.message(AdminStates.waiting_for_year)
-async def fallback_year(m: types.Message):
-    await m.answer("⚠️ দয়া করে <b>রিলিজ সাল (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
+# 🆕 মাল্টি-কোয়ালিটি লুপের বাটন — প্রথম কোয়ালিটির পরেও, নতুন কোয়ালিটির পরেও একই বাটন কাজ করে
+@dp.callback_query(StateFilter(AdminStates.waiting_for_quality, AdminStates.waiting_for_more_quality), F.data == "more_quality")
+async def add_more_quality_cb(c: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    files = data.get("files") or []
+    # শেষ ফাইলের কোয়ালিটি এখনো না লিখলে আগে সেটা লিখতে বলা হয় — নাহলে কোয়ালিটি-ছাড়া ফাইল জমে যেত
+    if files and not files[-1].get("quality"):
+        return await c.answer("⚠️ আগে শেষ ফাইলটির কোয়ালিটি/এপিসোড লিখুন!", show_alert=True)
+    await state.set_state(AdminStates.waiting_for_more_file)
+    await _sess_save(c.from_user.id, "waiting_for_more_file", await state.get_data())
+    await safe_edit(c, "✅ ঠিক আছে! এবার <b>পরবর্তী ফাইলটা শেয়ার</b> করুন (ভিডিও/ডকুমেন্ট)।", alert="📥 নতুন ফাইল পাঠান")
 
-# নতুন মুভি হিসেবে ব্রডকাস্ট করার ফাংশন
+@dp.callback_query(StateFilter(AdminStates.waiting_for_quality, AdminStates.waiting_for_more_quality), F.data == "quality_done")
+async def quality_done_next_cb(c: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    files = data.get("files") or []
+    if files and not files[-1].get("quality"):
+        return await c.answer("⚠️ আগে শেষ ফাইলটির কোয়ালিটি/এপিসোড লিখুন!", show_alert=True)
+    quals = [f.get("quality") or "?" for f in files]
+    # ⚠️ এই বটে সাল/ক্যাটাগরি ধাপ নেই (মালিকের নির্দেশ) — "পরবর্তী" চাপলে সরাসরি অ্যাকশন-মেনু
+    await state.set_state(AdminStates.waiting_for_action)
+    await _sess_save(c.from_user.id, "action_menu", await state.get_data())
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📝 Log Only (No Broadcast)", callback_data="action_log_only")
+    builder.button(text="🚀 New Movie (Broadcast & Log)", callback_data="action_new_bcast")
+    builder.button(text="➕ Add File Only (No Broadcast)", callback_data="action_add_file")
+    builder.adjust(1)
+    await safe_edit(c,
+        f"✅ মোট <b>{len(files)}টি</b> ফাইল যোগ হয়েছে: <b>{', '.join(quals)}</b>\n\n👇 এখন আপনি কি করতে চান তা নিচের যেকোনো একটি বাটনে ক্লিক করে নির্বাচন করুন:\n\n"
+        "📝 <b>Log Only</b> → লগ চ্যানেলে পোস্ট হবে, ব্রডকাস্ট হবে না\n"
+        "🚀 <b>Broadcast & Log</b> → লগ + সব ইউজারকে নোটিফিকেশন\n"
+        "➕ <b>Add File Only</b> → শুধু ওয়েব অ্যাপে যুক্ত হবে, লগ/ব্রডকাস্ট কিছুই হবে না",
+        reply_markup=builder.as_markup(), alert="🎯 এবার অ্যাকশন বাটন")
+
+@dp.message(AdminStates.waiting_for_action)
+async def fallback_action(m: types.Message):
+    await m.answer("⚠️ আপলোড প্রায় শেষ — উপরের <b>অ্যাকশন-বাটন</b> (Log Only / Broadcast / Add File) ক্লিক করুন। বাতিল করতে /cancel লিখুন।", parse_mode="HTML")
+
+async def _menu_data_or_expire(c: types.CallbackQuery, state: FSMContext):
+    """🛡️ রিস্টার্ট-হাইড্রেশন + সেশন-গার্ড (Movie Box-এর সেম সিস্টেম): FSM মরে গেলে Mongo-সেশন
+    থেকে ডেটা ফিরিয়ে আনে; সেশনও না থাকলে None — আগের KeyError/স্পিনার-মৃত্যুর বদলে সুন্দর বার্তা।"""
+    data = await state.get_data()
+    if not data.get("title") and c.from_user.id in admin_cache:
+        sess = await _sess_get(c.from_user.id)
+        if sess and sess[0] == "action_menu":
+            data = dict(sess[1])
+            await state.set_state(AdminStates.waiting_for_action)
+            await state.update_data(**data)
+    if not data.get("title"):
+        await state.clear()
+        await _sess_delete(c.from_user.id)
+        await safe_edit(c, "⚠️ <b>এই আপলোড-সেশনটি আর নেই!</b> (বট রিস্টার্ট হয়েছে বা প্রসেস বাতিল হয়েছে)\n\n📥 নতুন করে আপলোড শুরু করতে শুধু ফাইলটা আবার পাঠান।", alert="⚠️ সেশন মেয়াদ শেষ")
+        return None
+    return data
+
+async def _insert_movie_files(data, selected_cats):
+    """🆕 মাল্টি-কোয়ালিটি: যতগুলো ফাইল যোগ করা হয়েছে সব একই টাইটেলে আলাদা ডক হিসেবে জমে;
+    প্রথম ফাইলের _id ফেরত দেয় (লগ/ব্রডকাস্টের Watch Now ডিপ-লিংকের জন্য)"""
+    files = data.get("files") or [{"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": data.get("quality") or "HD"}]
+    movie_id = None
+    for f in files:
+        doc = {"title": data["title"], "quality": f.get("quality") or "HD", "photo_id": data.get("photo_id"),
+               "file_id": f["file_id"], "file_type": f["file_type"], "categories": selected_cats or [],
+               "clicks": 0, "created_at": datetime.datetime.utcnow()}
+        mid = (await db.movies.insert_one(doc)).inserted_id
+        if movie_id is None: movie_id = mid
+    return movie_id
+
+# 📝 লগ চ্যানেলের জন্য পোস্ট বানানোর হেল্পার — প্রাইমারি পোস্ট ফেল করলে বাটন ছাড়া প্লেইন টেক্সট
+# পোস্ট অন্তত যায়; আসল ফলাফল (সফল/ব্যর্থ) রিটার্ন করে — আর কোনো ভুয়া "পোস্ট হয়েছে" নেই।
+async def send_log_post(data, movie_id):
+    quals = _post_quals(data)
+    q_label = "Episodes" if _is_series_quals(quals) else "Quality"
+    if not LOG_CHANNEL_ID:
+        return False, "লগ চ্যানেল সেট নেই (LOG_CHANNEL_ID)"
+    try:
+        log_kb = [
+            [types.InlineKeyboardButton(text="🎬 Watch Now", url=f"https://t.me/{BOT_USER}?startapp={movie_id}")],
+            [types.InlineKeyboardButton(text="📥 ডাউনলোড কিভাবে করবেন", url="https://t.me/SakibMovieBox/62")],
+            [types.InlineKeyboardButton(text="📝 Request Movie", url="https://t.me/requestmoviebox")]
+        ]
+        log_markup = types.InlineKeyboardMarkup(inline_keyboard=log_kb)
+        log_text = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 {q_label}: <b>{', '.join(quals)}</b>\n\n👤 Uploaded by Admin"
+        if data.get("photo_id"):
+            await bot.send_photo(LOG_CHANNEL_ID, photo=data["photo_id"], caption=log_text, parse_mode="HTML", reply_markup=log_markup)
+        else:
+            await bot.send_message(LOG_CHANNEL_ID, log_text, parse_mode="HTML", reply_markup=log_markup)
+        return True, None
+    except Exception as e:
+        try:
+            link_line = f"\n🔗 দেখুন: https://t.me/{BOT_USER}?startapp={movie_id}\n" if movie_id else ""
+            plain = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 {q_label}: <b>{', '.join(quals)}</b>{link_line}\n👤 Uploaded by Admin"
+            await bot.send_message(LOG_CHANNEL_ID, plain, parse_mode="HTML")
+            return True, f"পোস্ট বাটন ছাড়া গেছে (কারণ: {e})"
+        except Exception as e2:
+            return False, str(e2)
+
+# 📝 শুধু লগ চ্যানেলে পোস্ট হবে (DB-তে মুভি যুক্ত হবে, কিন্তু কোনো ব্রডকাস্ট হবে না)
+@dp.callback_query(F.data == "action_log_only")
+async def action_log_only_cb(c: types.CallbackQuery, state: FSMContext):
+    data = await _menu_data_or_expire(c, state)
+    if not data: return
+    await state.clear()
+    await _sess_delete(c.from_user.id)   # 🛡️ সেশন শেষ — রিস্টার্ট-রিজিউমে ডাবল-ইনসার্ট হবে না
+    movie_id = await _insert_movie_files(data, data.get("categories", []))
+    ok, err = await send_log_post(data, str(movie_id))
+    if ok:
+        log_line = "📝 লগ চ্যানেলে পোস্ট হয়েছে।" + (f"\n⚠️ ছোট সমস্যা: {err}" if err else "")
+    else:
+        log_line = f"⚠️ <b>লগ পোস্ট ব্যর্থ হয়েছে!</b>\nকারণ: <code>{err}</code>"
+    await safe_edit(c, f"✅ <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n{log_line}\n❌ কোনো ব্রডকাস্ট পাঠানো হয়নি।", alert="📝 লগ পোস্ট হয়েছে!" if ok else "⚠️ লগ পোস্ট ব্যর্থ!")
+
+# নতুন মুভি হিসেবে ব্রডকাস্ট করার ফাংশন (DB + লগ পোস্ট + সব ইউজারকে নোটিফিকেশন)
 @dp.callback_query(F.data == "action_new_bcast")
 async def action_new_broadcast(c: types.CallbackQuery, state: FSMContext):
-    data = await state.get_data()
+    data = await _menu_data_or_expire(c, state)
+    if not data: return
     await state.clear()
-    
-    ins_result = await db.movies.insert_one({"title": data["title"], "quality": data["quality"], "photo_id": data["photo_id"], "file_id": data["file_id"], "file_type": data["file_type"], "categories": [], "clicks": 0, "created_at": datetime.datetime.utcnow()})
-    movie_id = str(ins_result.inserted_id)
-    
-    await c.message.edit_text(f"🎉 <b>{data['title']} [{data['quality']}]</b> সফলভাবে যুক্ত হয়েছে!\n\n⏳ <b>ব্রডকাস্ট কিউতে যোগ করা হয়েছে...</b>\nআপনি চাইলে আরও মুভি আপলোড করতে পারেন, বট একটি একটি করে ইউজারদের কাছে মেসেজ পাঠাবে।", parse_mode="HTML")
-    
-    if LOG_CHANNEL_ID:
-        try:
-            log_kb = [
-                [types.InlineKeyboardButton(text="🎬 Watch Now", url=f"https://t.me/{BOT_USER}?startapp={movie_id}")],
-                [types.InlineKeyboardButton(text="📥 ডাউনলোড কিভাবে করবেন", url="https://t.me/SakibMovieBox/62")],
-                [types.InlineKeyboardButton(text="📝 Request Movie", url="https://t.me/requestmoviebox")]
-            ]
-            log_markup = types.InlineKeyboardMarkup(inline_keyboard=log_kb)
-            log_text = f"🎬 <b>New Movie Uploaded</b>\n\n🏷 Title: <b>{data['title']}</b>\n📺 Quality: <b>{data['quality']}</b>\n\n👤 Uploaded by Admin"
-            await bot.send_photo(LOG_CHANNEL_ID, photo=data["photo_id"], caption=log_text, parse_mode="HTML", reply_markup=log_markup)
-        except: pass
-
-    await broadcast_queue.put({"data": data, "admin_id": c.from_user.id, "movie_id": movie_id})
-    await c.answer("🚀 ব্রডকাস্ট শুরু হচ্ছে...")
-
+    await _sess_delete(c.from_user.id)   # 🛡️ সেশন শেষ — রিস্টার্ট-রিজিউমে ডাবল-ইনসার্ট হবে না
+    movie_id = await _insert_movie_files(data, data.get("categories", []))
+    ok, err = await send_log_post(data, str(movie_id))
+    if ok:
+        log_line = "📝 লগ চ্যানেলে পোস্ট হয়েছে।" + (f"\n⚠️ ছোট সমস্যা: {err}" if err else "")
+    else:
+        log_line = f"⚠️ <b>লগ পোস্ট ব্যর্থ হয়েছে!</b>\nকারণ: <code>{err}</code>"
+    await safe_edit(c, f"🎉 <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n{log_line}\n⏳ <b>ব্রডকাস্ট কিউতে যোগ করা হয়েছে...</b>\nআপনি চাইলে আরও মুভি আপলোড করতে পারেন, বট একটি একটি করে ইউজারদের কাছে মেসেজ পাঠাবে।", alert="🚀 ব্রডকাস্ট শুরু হচ্ছে...")
+    await broadcast_queue.put({"data": data, "admin_id": c.from_user.id, "movie_id": str(movie_id)})
 
 # শুধু ফাইল অ্যাড করার ফাংশন (কোনো ব্রডকাস্ট বা লগ হবে না)
 @dp.callback_query(F.data == "action_add_file")
 async def action_add_file_only(c: types.CallbackQuery, state: FSMContext):
-    data = await state.get_data()
+    data = await _menu_data_or_expire(c, state)
+    if not data: return
     await state.clear()
-    
-    await db.movies.insert_one({"title": data["title"], "quality": data["quality"], "photo_id": data["photo_id"], "file_id": data["file_id"], "file_type": data["file_type"], "categories": [], "clicks": 0, "created_at": datetime.datetime.utcnow()})
-    
-    await c.message.edit_text(f"✅ <b>{data['title']} [{data['quality']}]</b> সফলভাবে যুক্ত হয়েছে!\n\n❌ কোনো ব্রডকাস্ট বা লগ পোস্ট করা হয়নি। ফাইলটি শুধুমাত্র ওয়েব অ্যাপে যুক্ত হয়েছে।", parse_mode="HTML")
-    await c.answer("✅ ফাইল অ্যাড হয়েছে!")
+    await _sess_delete(c.from_user.id)   # 🛡️ সেশন শেষ — রিস্টার্ট-রিজিউমে ডাবল-ইনসার্ট হবে না
+    await _insert_movie_files(data, data.get("categories", []))
+    await safe_edit(c, f"✅ <b>{data['title']} [{', '.join(_post_quals(data))}]</b> সফলভাবে যুক্ত হয়েছে!\n\n❌ কোনো ব্রডকাস্ট বা লগ পোস্ট করা হয়নি। ফাইলটি শুধুমাত্র ওয়েব অ্যাপে যুক্ত হয়েছে।", alert="✅ ফাইল অ্যাড হয়েছে!")
+
 
 async def run_movie_broadcast(data, admin_id, movie_id=None):
     bcast_success = 0
@@ -1197,30 +1551,39 @@ async def run_movie_broadcast(data, admin_id, movie_id=None):
         sp_url = f"{APP_URL.rstrip('/')}/api/ad/go?u={urllib.parse.quote(secrets.choice(bcast_links))}&slot=bcast"
         bcast_kb.append([types.InlineKeyboardButton(text="🔥 Today's Special Offer", url=sp_url)])
     bcast_markup = types.InlineKeyboardMarkup(inline_keyboard=bcast_kb)
-    bcast_text = f"🆕 <b>New Movie Alert!</b>\n\n🎬 <b>{data['title']}</b>\n📺 Quality: <b>{data['quality']}</b>\n\n👇 এখনই দেখুন!"
+    # 🆕 মাল্টি-কোয়ালিটি: সব কোয়ালিটি/এপিসোড একসাথে দেখায় (পর্ব-ধাঁচ হলে 'Episodes' লেবেল)
+    _quals_b = _post_quals(data)
+    _qlabel_b = "Episodes" if _is_series_quals(_quals_b) else "Quality"
+    bcast_text = f"🆕 <b>New Movie Alert!</b>\n\n🎬 <b>{data['title']}</b>\n📺 {_qlabel_b}: <b>{', '.join(_quals_b)}</b>\n\n👇 এখনই দেখুন!"
     
     now = datetime.datetime.utcnow()
     # ২৪ ঘণ্টা (১ দিন) পর ডিলিট হবে
     delete_at = now + datetime.timedelta(days=1) 
     
+    # 🆗 পোস্টার ছাড়া আপলোড (/skip) হলে ছবির বদলে টেক্সট ব্রডকাস্ট যাবে — কোনো ইউজার বঞ্চিত হবে না
+    async def _bcast_send(uid_target):
+        if data.get("photo_id"):
+            return await bot.send_photo(uid_target, photo=data["photo_id"], caption=bcast_text, reply_markup=bcast_markup, parse_mode="HTML")
+        return await bot.send_message(uid_target, bcast_text, reply_markup=bcast_markup, parse_mode="HTML")
+
     async for u in db.users.find():
         try:
-            sent_msg = await bot.send_photo(u['user_id'], photo=data["photo_id"], caption=bcast_text, reply_markup=bcast_markup, parse_mode="HTML")
+            sent_msg = await _bcast_send(u['user_id'])
             await db.auto_delete.insert_one({"chat_id": u['user_id'], "message_id": sent_msg.message_id, "delete_at": delete_at})
             bcast_success += 1
-            await asyncio.sleep(0.05) # ১ লাখ ইউজারের জন্য স্পিড বাড়ানো হয়েছে
+            await asyncio.sleep(0.05) # ১ লাখ ইউজারের জন্য স্পিড বাড়ানো হয়েছে
         except TelegramRetryAfter as e:
             # টেলিগ্রাম যদি বল কিছুক্ষন অপেক্ষা করতে, তাহলে অপেক্ষা করবে
             await asyncio.sleep(e.retry_after + 1)
             try:
-                sent_msg = await bot.send_photo(u['user_id'], photo=data["photo_id"], caption=bcast_text, reply_markup=bcast_markup, parse_mode="HTML")
+                sent_msg = await _bcast_send(u['user_id'])
                 await db.auto_delete.insert_one({"chat_id": u['user_id'], "message_id": sent_msg.message_id, "delete_at": delete_at})
                 bcast_success += 1
             except: pass
         except: pass
         
     try:
-        await bot.send_message(admin_id, f"✅ <b>{data['title']}</b> এর ব্রডকাস্ট শেষ!\n\nসফলভাবে পাঠানো হয়েছে: <b>{bcast_success}</b> জনকে।\n⏳ নোটিফিকেশনগুলো <b>২৪ ঘণ্টা</b> পর অটো-ডিলিট হবে।", parse_mode="HTML")
+        await bot.send_message(admin_id, f"✅ <b>{data['title']}</b> এর ব্রডকাস্ট শেষ!\n\nসফলভাবে পাঠানো হয়েছে: <b>{bcast_success}</b> জনকে।\n⏳ নোটিফিকেশনগুলো <b>২৪ ঘণ্টা</b> পর অটো-ডিলিট হবে।", parse_mode="HTML")
     except: pass
 
 @dp.message(Command("cast"))
@@ -1233,11 +1596,11 @@ async def broadcast_prep(m: types.Message, state: FSMContext):
 async def execute_broadcast(m: types.Message, state: FSMContext):
     if m.text and m.text.startswith("/"):
         await state.clear()
-        await m.answer("⚠️ ব্রডকাস্ট বাতিল হয়েছে।", parse_mode="HTML")
+        await m.answer("⚠️ ব্রডকাস্ট বাতিল হয়েছে।", parse_mode="HTML")
         return
     if m.reply_to_message:
         await state.clear()
-        await m.answer("⚠️ ব্রডকাস্ট বাতিল করা হয়েছে কারণ আপনি রিপ্লাই করেছেন!", parse_mode="HTML")
+        await m.answer("⚠️ ব্রডকাস্ট বাতিল করা হয়েছে কারণ আপনি রিপ্লাই করেছেন!", parse_mode="HTML")
         return
     await state.clear()
     prog_msg = await m.answer("⏳ <b>Broadcast started in background...</b>", parse_mode="HTML")
@@ -1268,7 +1631,7 @@ async def handle_trx_approval(c: types.CallbackQuery):
     if c.from_user.id not in admin_cache: return
     action = c.data.split("_")[1]; pay_id = c.data.split("_")[2]
     payment = await db.payments.find_one({"_id": ObjectId(pay_id)})
-    if not payment or payment["status"] != "pending": return await c.answer("⚠️ প্রসেস করা হয়েছে!", show_alert=True)
+    if not payment or payment["status"] != "pending": return await c.answer("⚠️ প্রসেস করা হয়েছে!", show_alert=True)
     user_id = payment["user_id"]; days = payment["days"]
     if action == "approve":
         now = datetime.datetime.utcnow(); user = await db.users.find_one({"user_id": user_id})
@@ -1665,7 +2028,7 @@ async def admin_stats(auth: bool = Depends(verify_admin)):
 async def get_trending_movies():
     try:
         now = datetime.datetime.utcnow()
-        # গত ৩০ দিনের মধ্যে যেগুলো বেশি দেখা হয়েছে (Top 10)
+        # গত ৩০ দিনের মধ্যে যেগুলো বেশি দেখা হয়েছে (Top 10)
         thirty_days_ago = now - datetime.timedelta(days=30)
         movies = await db.movies.find({"created_at": {"$gte": thirty_days_ago}}).sort("clicks", -1).limit(10).to_list(10)
         
@@ -1678,7 +2041,7 @@ async def get_trending_movies():
 @app.get("/api/movies/recent")
 async def get_recent_movies():
     try:
-        # সবশেষে আপলোড করা ১০টি মুভি (created_at অনুযায়ী সর্ট করা)
+        # সবশেষে আপলোড করা ১০টি মুভি (created_at অনুযায়ী সর্ট করা)
         movies = await db.movies.find({}).sort("created_at", -1).limit(10).to_list(10)
         for m in movies:
             m["_id"] = str(m["_id"])
@@ -1727,8 +2090,11 @@ async def update_movie(movie_id: str, movie_data: dict = Body(...), auth: bool =
 # Get Photo ID for Admin Panel
 # ==========================================
 @dp.message(F.photo, StateFilter(None))
-async def get_file_id_for_admin(message: types.Message):
+async def get_file_id_for_admin(message: types.Message, state: FSMContext):
     if message.from_user.id not in admin_cache: 
+        return
+    # 🛡️ রিস্টার্ট-রিজিউম: আপলোড পোস্টার-ধাপে আটকে থাকলে ছবিটা ফাইল-আইডি নয় — পোস্টার হিসেবেই নেওয়া হবে
+    if await _try_resume_flow(message, state):
         return
 
     file_id = message.photo[-1].file_id
@@ -1933,6 +2299,54 @@ async def web_ui(request: Request):
          }
 
          /* ========================= */
+         /* 🗳️ রেটিং পোল (Movie Box-এর সেম সিস্টেম) — Must Watch / Good / Average */
+         /* ========================= */
+         .poll-wrap { margin: 16px 0 6px; }
+         .poll-header { background: #232b3b; border: 1px solid #2f3a4f; border-radius: 16px; padding: 14px 16px; margin-bottom: 12px; }
+         body.oled-mode .poll-header { background: #0a0a0a; border-color: #1a1a1a; }
+         .poll-track { height: 10px; background: #3a4356; border-radius: 999px; overflow: hidden; }
+         .poll-bar { height: 100%; width: 0%; background: #22d3ee; border-radius: 999px; transition: width .8s cubic-bezier(.22,1,.36,1); box-shadow: 0 0 10px rgba(34,211,238,.55); }
+         .poll-headline { margin-top: 10px; font-size: 15px; color: #e2e8f0; }
+         .poll-headline b { font-size: 18px; color: #fff; margin-right: 4px; }
+         .poll-votes { margin-top: 4px; font-size: 13px; color: #94a3b8; }
+         .poll-opt { display: flex; align-items: center; gap: 12px; padding: 13px 14px; border-radius: 16px; border: 1.5px solid transparent; margin-bottom: 10px; cursor: pointer; opacity: 0; transform: translateY(14px); animation: pollIn .45s cubic-bezier(.22,1,.36,1) forwards; transition: border-color .25s ease, box-shadow .25s ease; }
+         .poll-opt:active { transform: scale(.985) !important; }
+         @keyframes pollIn { to { opacity: 1; transform: translateY(0); } }
+         .poll-opt.must { background: rgba(34,197,94,.14); border-color: rgba(34,197,94,.28); }
+         .poll-opt.good { background: rgba(56,189,248,.13); border-color: rgba(56,189,248,.26); }
+         .poll-opt.avg { background: rgba(245,158,11,.13); border-color: rgba(245,158,11,.26); }
+         .poll-check { width: 26px; height: 26px; min-width: 26px; border-radius: 9px; border: 3px solid; display: flex; align-items: center; justify-content: center; font-size: 13px; color: transparent; transition: background .25s ease, color .25s ease, transform .25s cubic-bezier(.34,1.56,.64,1); }
+         .poll-opt.must .poll-check { border-color: #22c55e; }
+         .poll-opt.good .poll-check { border-color: #38bdf8; }
+         .poll-opt.avg .poll-check { border-color: #f59e0b; }
+         .poll-emoji { width: 46px; height: 46px; min-width: 46px; border-radius: 13px; display: flex; align-items: center; justify-content: center; font-size: 24px; }
+         .poll-opt.must .poll-emoji { background: rgba(34,197,94,.28); }
+         .poll-opt.good .poll-emoji { background: rgba(56,189,248,.26); }
+         .poll-opt.avg .poll-emoji { background: rgba(245,158,11,.26); }
+         .poll-txt { flex: 1; min-width: 0; }
+         .poll-title { font-weight: 800; font-size: 16px; color: #fff; }
+         .poll-sub { font-size: 12.5px; color: #cbd5e1; margin-top: 1px; }
+         .poll-count { width: 46px; height: 46px; min-width: 46px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 15px; color: #fff; }
+         .poll-opt.must .poll-count { background: #16a34a; }
+         .poll-opt.good .poll-count { background: #0284c7; }
+         .poll-opt.avg .poll-count { background: #d97706; }
+         /* ✅ ভোট দেওয়া অবস্থা — চেক ভরা + কার্ড গ্লো (ভোট উঠানো যায় না, শুধু বদলানো যায়) */
+         .poll-opt.voted { box-shadow: 0 6px 18px rgba(0,0,0,.3); }
+         .poll-opt.must.voted { border-color: #22c55e; }
+         .poll-opt.good.voted { border-color: #38bdf8; }
+         .poll-opt.avg.voted { border-color: #f59e0b; }
+         .poll-opt.voted .poll-check { color: #fff; }
+         .poll-opt.must.voted .poll-check { background: #22c55e; }
+         .poll-opt.good.voted .poll-check { background: #38bdf8; }
+         .poll-opt.avg.voted .poll-check { background: #f59e0b; }
+         /* 🎬 পোল অ্যানিমেশন — ইমোজি বাউন্স + ব্যাজ পপ */
+         .poll-emoji.bounce { animation: emojiBounce .5s cubic-bezier(.34,1.56,.64,1); }
+         @keyframes emojiBounce { 0% { transform: scale(1); } 35% { transform: scale(1.3) rotate(-6deg); } 70% { transform: scale(.95) rotate(4deg); } 100% { transform: scale(1); } }
+         .poll-count.pop { animation: countPop .45s cubic-bezier(.34,1.56,.64,1); }
+         @keyframes countPop { 0% { transform: scale(1); } 40% { transform: scale(1.35); } 100% { transform: scale(1); } }
+         .poll-note { font-size: 11.5px; color: #64748b; text-align: center; margin-top: 4px; line-height: 1.5; }
+
+         /* ========================= */
          /* ✅ TRENDING SLIDER STYLES */
          /* ========================= */
          .trending-section-wrapper {
@@ -2130,6 +2544,17 @@ async def web_ui(request: Request):
                 <div class="banner-slot" id="bannerDetail"></div>
                 <div id="fileButtonsContainer"></div>
                 <button class="dl-file-btn unlocked" style="background: linear-gradient(45deg, #2563eb, #1e40af);" onclick="shareCurrentMovie()"><span><i class="fa-solid fa-share-nodes"></i> 🔗 লিংক কপি করে শেয়ার করুন</span></button>
+                <!-- 🗳️ রেটিং পোল (Movie Box-এর সেম সিস্টেম): দর্শকের ভোট — এক ইউজার এক ভোট,
+                     বদলানো যায় উঠানো যায় না; Must Watch / Good / Average (Worst নেই — মালিকের নির্দেশ) -->
+                <div class="poll-wrap" id="pollWrap">
+                    <div class="poll-header">
+                        <div class="poll-track"><div class="poll-bar" id="pollBar"></div></div>
+                        <div class="poll-headline"><b id="pollPercent">0%</b> <span>দর্শক এটি দেখার পরামর্শ দিয়েছেন</span></div>
+                        <div class="poll-votes" id="pollTotal">0 votes</div>
+                    </div>
+                    <div id="pollOptions"></div>
+                    <div class="poll-note" id="pollNote">আপনার ভোট দিন — একবার ভোট দিলে তা আর উঠানো যাবে না, চাইলে অন্য অপশনে বদলাতে পারবেন।</div>
+                </div>
                 <div class="banner-slot" id="bannerDetailBottom"></div>
             </div>
         </div>
@@ -2166,7 +2591,7 @@ async def web_ui(request: Request):
             <div class="modal-content" style="text-align: center; padding-top: 40px;">
                 <i class="fa-solid fa-circle-check" style="font-size:70px; color:#4ade80; margin-bottom:20px;"></i>
                 <h2>ফাইল পাঠানো হয়েছে!</h2>
-                <p style="color:#94a3b8; margin-top:10px;">বট চেক করুন। নতুন মুভি আপডেট পেতে চ্যানেলে জয়েন করুন!</p>
+                <p style="color:#94a3b8; margin-top:10px;">বট চেক করুন। নতুন মুভি আপডেট পেতে চ্যানেলে জয়েন করুন!</p>
                 <a href="https://t.me/addlist/MwbWNafSFK4yZjhl" target="_blank" class="join-channel-btn">🚀 Join Channel</a>
                 <button id="successOfferBtn" class="ad-action-btn btn-ad-open" style="background: linear-gradient(45deg, #d97706, #b45309); margin-top: 15px;" onclick="openSuccessOffer()">🔥 আজকের স্পেশাল অফার দেখুন!</button>
                 <button class="dl-file-btn unlocked" onclick="goToBotForFile();"><i class="fa-solid fa-check"></i> বটে যান</button>
@@ -2294,7 +2719,7 @@ async def web_ui(request: Request):
                                 <div class="movie-title-slider">${m.title}</div>
                                 <div class="movie-meta-slider">
                                     <span>${m.quality || 'HD'}</span>
-                                    <span>${m.year || 'N/A'}</span>
+                                    ${m.year ? `<span>${m.year}</span>` : ''}
                                 </div>
                             </div>
                         </div>
@@ -2342,7 +2767,7 @@ async def web_ui(request: Request):
                     const res = await fetch('/api/list?cat='+activeCat+'&uid='+uid+'&page='+page); 
                     const data = await res.json(); 
                     currentViewMovies = data.movies || []; 
-                    let cardsHtml = currentViewMovies.map(function(m, index) { return createMovieCard(m, index); }); if(cardsHtml.length > 4) cardsHtml.splice(4, 0, sponsoredCardHtml()); if(cardsHtml.length > 11) cardsHtml.splice(11, 0, sponsoredCardHtml()); list.innerHTML = cardsHtml.length > 0 ? cardsHtml.join('') : '<p style="text-align:center; color:#64748b; padding:30px;">কোনো মুভি পাওয়া যায়নি!</p>'; 
+                    let cardsHtml = currentViewMovies.map(function(m, index) { return createMovieCard(m, index); }); if(cardsHtml.length > 4) cardsHtml.splice(4, 0, sponsoredCardHtml()); if(cardsHtml.length > 11) cardsHtml.splice(11, 0, sponsoredCardHtml()); list.innerHTML = cardsHtml.length > 0 ? cardsHtml.join('') : '<p style="text-align:center; color:#64748b; padding:30px;">কোনো মুভি পাওয়া যায়নি!</p>'; 
                     renderPagination(data.total_pages, homeCurrentPage, 'paginationHome', 'loadHomeMovies'); 
                 } catch(e) {} 
             }
@@ -2356,7 +2781,7 @@ async def web_ui(request: Request):
                     const res = await fetch('/api/list?q='+encodeURIComponent(q)+'&uid='+uid+'&page='+page); 
                     const data = await res.json(); 
                     currentViewMovies = data.movies || []; 
-                    let cardsHtmlS = currentViewMovies.map(function(m, index) { return createMovieCard(m, index); }); if(cardsHtmlS.length > 4) cardsHtmlS.splice(4, 0, sponsoredCardHtml()); list.innerHTML = cardsHtmlS.length > 0 ? cardsHtmlS.join('') : '<p style="text-align:center; color:#64748b;">খুঁজে পাওয়া যায়নি!</p>'; 
+                    let cardsHtmlS = currentViewMovies.map(function(m, index) { return createMovieCard(m, index); }); if(cardsHtmlS.length > 4) cardsHtmlS.splice(4, 0, sponsoredCardHtml()); list.innerHTML = cardsHtmlS.length > 0 ? cardsHtmlS.join('') : '<p style="text-align:center; color:#64748b;">খুঁজে পাওয়া যায়নি!</p>'; 
                     renderPagination(data.total_pages, searchCurrentPage, 'paginationSearch', 'searchMovies'); 
                 } catch(e) {} 
             }
@@ -2401,7 +2826,7 @@ async def web_ui(request: Request):
                     <div class="movie-title">${m.title}</div>
                     <div class="movie-meta-row">
                         <div class="left-meta">
-                            <span class="year-badge">${m.year || 'N/A'}</span>
+                            ${m.year ? `<span class="year-badge">${m.year}</span>` : ''}
                         </div>
                         <div class="right-meta">
                             ${(m.categories || []).map(function(c) { return `<span class="cat-small-tag">${c}</span>`; }).join('')}
@@ -2435,7 +2860,8 @@ async def web_ui(request: Request):
                 document.getElementById('detailImg').src = `/api/image/${m.photo_id}`; 
                 // Fix for "undefined" title
                 document.getElementById('detailTitle').innerText = m.title || 'Unknown Movie'; 
-                document.getElementById('detailMeta').innerHTML = `<span>${m.year || 'N/A'}</span>`; 
+                // ⚠️ এই বটে সাল নেই (মালিকের নির্দেশ) — সাল সেট থাকলেই শুধু দেখাবে, নাহলে খালি
+                document.getElementById('detailMeta').innerHTML = m.year ? `<span>${m.year}</span>` : ''; 
                 document.getElementById('detailCats').innerHTML = (m.categories || []).map(function(c) { return `<span class="movie-cat-tag">${c}</span>`; }).join(' '); 
                 
                 let isAdult = m.categories && m.categories.includes("Adult Content");
@@ -2454,6 +2880,7 @@ async def web_ui(request: Request):
                 }
                 
                 document.getElementById('fileButtonsContainer').innerHTML = btnsHtml;
+                loadPoll(m);  // 🗳️ রেটিং পোল লোড (Movie Box-এর সেম সিস্টেম)
                 // 🧠 CPM: মোডাল খোলার মুহূর্তেই ব্যানার মাউন্ট — ইউজার দেখার মতো ব্যানারই ইম্প্রেশন খাবে
                 mountBannerSlot('bannerDetail'); mountBannerSlot('bannerDetailBottom');
                 document.getElementById('detailModal').style.display = 'flex';
@@ -2476,6 +2903,85 @@ async def web_ui(request: Request):
                 else { tg.showAlert(shareLink); }
             }
             
+            /* 🗳️ রেটিং পোল (Movie Box-এর সেম সিস্টেম — Worst নেই, মালিকের নির্দেশ):
+               Must Watch / Good / Average — এক ইউজার এক ভোট, ভোট বদলানো যায় উঠানো যায় না;
+               হ্যাপটিক + অ্যানিমেশনসহ। সব কোয়ালিটি/পার্ট একই পোল শেয়ার করে (টাইটেল-কী)। */
+            let pollState = {counts: {}, total: 0, percent: 0, user_vote: null};
+            const POLL_OPTIONS = [
+                {key: 'must', emoji: '🔥', title: 'Must Watch', sub: 'অবশ্যই দেখুন'},
+                {key: 'good', emoji: '👍', title: 'Good', sub: 'ভালো লেগেছে'},
+                {key: 'avg', emoji: '😐', title: 'Average', sub: 'মোটামুটি'}
+            ];
+            function pollOptionHtml(o, count, voted, idx) {
+                return `<div class="poll-opt ${o.key}${voted ? ' voted' : ''}" style="animation-delay:${(idx * 0.08).toFixed(2)}s" onclick="votePoll('${o.key}')">
+                    <div class="poll-check"><i class="fa-solid fa-check"></i></div>
+                    <div class="poll-emoji">${o.emoji}</div>
+                    <div class="poll-txt"><div class="poll-title">${o.title}</div><div class="poll-sub">${o.sub}</div></div>
+                    <div class="poll-count" id="pollCount_${o.key}">${count}</div>
+                </div>`;
+            }
+            function renderPoll(full) {
+                let box = document.getElementById('pollOptions');
+                if (full || !box.children.length) {
+                    // প্রথম রেন্ডার — স্ট্যাগার্ড স্লাইড-ইন অ্যানিমেশনসহ সব কার্ড
+                    box.innerHTML = POLL_OPTIONS.map(function(o, i) { return pollOptionHtml(o, pollState.counts[o.key] || 0, pollState.user_vote === o.key, i); }).join('');
+                } else {
+                    // ভোটের পরে — শুধু কাউন্ট/ভোটেড স্টেট আপডেট (এন্ট্রি অ্যানিমেশন আবার চলবে না)
+                    POLL_OPTIONS.forEach(function(o) {
+                        let el = box.querySelector('.poll-opt.' + o.key); if (!el) return;
+                        el.querySelector('.poll-count').innerText = pollState.counts[o.key] || 0;
+                        el.classList.toggle('voted', pollState.user_vote === o.key);
+                    });
+                }
+                document.getElementById('pollBar').style.width = pollState.percent + '%';
+                document.getElementById('pollPercent').innerText = pollState.percent + '%';
+                document.getElementById('pollTotal').innerText = pollState.total + ' votes';
+                let note = document.getElementById('pollNote');
+                if (pollState.user_vote) {
+                    let my = POLL_OPTIONS.filter(function(o) { return o.key === pollState.user_vote; })[0] || POLL_OPTIONS[0];
+                    note.innerHTML = '✅ আপনার ভোট: <b>' + my.emoji + ' ' + my.title + '</b> — ভোট উঠানো যাবে না, অন্য অপশনে চেপে বদলাতে পারবেন।';
+                } else {
+                    note.textContent = 'আপনার ভোট দিন — একবার ভোট দিলে তা আর উঠানো যাবে না, চাইলে অন্য অপশনে বদলাতে পারবেন।';
+                }
+            }
+            async function loadPoll(m) {
+                if (!m) return;
+                let pid = currentDetailId || (m.files && m.files[0] && m.files[0].id) || (m._id || '');
+                if (!pid) return;
+                try {
+                    const res = await fetch('/api/web/poll/' + pid + '?uid=' + (uid || 0));
+                    const d = await res.json();
+                    pollState = {counts: d.counts || {}, total: d.total || 0, percent: d.percent || 0, user_vote: d.user_vote || null};
+                    renderPoll(true);
+                } catch(e) {
+                    try { document.getElementById('pollOptions').innerHTML = '<div class="poll-note">পোল লোড করা যায়নি।</div>'; } catch(e2) {}
+                }
+            }
+            async function votePoll(option) {
+                if (!currentDetailId) return;
+                if (!uid) { tg.showAlert('বট থেকে অ্যাপ খুলে ভোট দিতে পারবেন!'); return; }
+                // 🚫 ভোট উঠানো যাবে না — একই অপশনে আবার চাপলে জানিয়ে দেওয়া হয়; অন্য অপশনে চাপলে ভোট বদলাবে
+                if (pollState.user_vote === option) {
+                    try { tg.HapticFeedback.impactOccurred('rigid'); } catch(e) {}
+                    tg.showAlert('আপনি ইতিমধ্যে এই ভোটটি দিয়েছেন — ভোট উঠানো যায় না। চাইলে অন্য অপশনে চেপে বদলাতে পারবেন!');
+                    return;
+                }
+                try { tg.HapticFeedback.impactOccurred('medium'); } catch(e) {}
+                try { if (navigator.vibrate) navigator.vibrate(60); } catch(e) {}
+                let emojiEl = document.querySelector('.poll-opt.' + option + ' .poll-emoji');
+                if (emojiEl) { emojiEl.classList.remove('bounce'); void emojiEl.offsetWidth; emojiEl.classList.add('bounce'); }
+                try {
+                    const res = await fetch('/api/web/poll/vote', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: currentDetailId, option: option, initData: INIT_DATA})});
+                    const d = await res.json();
+                    if (d.ok) {
+                        pollState = {counts: d.counts || {}, total: d.total || 0, percent: d.percent || 0, user_vote: d.user_vote || null};
+                        renderPoll(false);
+                        let cnt = document.getElementById('pollCount_' + option);
+                        if (cnt) { cnt.classList.add('pop'); setTimeout(function() { cnt.classList.remove('pop'); }, 460); }
+                    } else { tg.showAlert('⚠️ ভোট দেওয়া যায়নি! আবার চেষ্টা করুন।'); }
+                } catch(e) {}
+            }
+
             function handleFileClick(fileId, isFree, isAdult) {
                 activeFileId = fileId; activeIsAdult = true;  // 🔞 এই বট ১৮+ অনলি — সব গেট অ্যাডাল্ট পুল
                 // 🎯 ফিক্স: আগে সরাসরি অ্যাড-মোডাল খুলত — এখন আগে /api/send চেষ্টা: সদ্য ভেরিফাই হওয়া গেট/আনলক থাকলে
@@ -2956,7 +3462,7 @@ async def get_user_info(uid: int):
     # ভিআইপি চেক
     is_vip = user.get("vip_until", datetime.datetime.min) > datetime.datetime.utcnow()
     
-    # অ্যাডমিন চেক (Owner ID এর সাথে মিলিয়ে)
+    # অ্যাডমিন চেক (Owner ID এর সাথে মিলিয়ে)
     is_admin = (uid == OWNER_ID)
     
     return {
@@ -2984,12 +3490,12 @@ async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home
         {"$match": match_stage}, 
         {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "clicks": {"$sum": "$clicks"}, "created_at": {"$max": "$created_at"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}, 
         {"$sort": {"created_at": -1}}, {"$skip": (page - 1) * limit}, {"$limit": limit},
-        {"$addFields": {"title": "$_id"}}  # <--- এই লাইনটি যোগ করা হয়েছে
+        {"$addFields": {"title": "$_id"}}  # <--- এই লাইনটি যোগ করা হয়েছে
     ]
     movies = await db.movies.aggregate(pipeline).to_list(limit)
     for m in movies:
         m["is_adult"] = "Adult Content" in m.get("categories", [])
-        # নিচের লাইনে movie_id কনভার্সন করা হয়েছে, এটি ঠিক আছে কিন্তু চেক করে দেখুন
+        # নিচের লাইনে movie_id কনভার্সন করা হয়েছে, এটি ঠিক আছে কিন্তু চেক করে দেখুন
         for f in m["files"]: 
             # ফাইল আনলক চেক
             f["is_unlocked"] = f["id"] in unlocked_ids
@@ -3030,6 +3536,66 @@ async def get_movie_by_id(movie_id: str, uid: int = 0):
     if not files:
         movie_out["quality"] = mv.get("quality", "Full Movie")
     return {"ok": True, "movie": movie_out}
+
+# ==========================================
+# 🗳️ রেটিং পোল APIs (Movie Box-এর সেম সিস্টেম — Must Watch / Good / Average)
+# Worst অপশনটি পুরোপুরি বাদ (মালিকের নির্দেশে)। নিয়ম: এক ইউজার এক ভোট — ভোট বদলাতে
+# পারবে (আগেরটা সরে নতুনটা বসে), কিন্তু উঠাতে পারবে না (কোনো unvote/ডিলিট API-ই নেই)।
+# সব কী মুভির টাইটেল দিয়ে — একই মুভির সব পার্ট/কোয়ালিটি একই পোল শেয়ার করে।
+# (এই বটের নিজের vb_votes কালেকশন — অন্য বটের ভোটের সাথে কখনো মিশবে না)
+# ==========================================
+async def movie_title_by_id(movie_id: str):
+    """ফাইল-আইডি থেকে টাইটেল — পোল সব পার্টে শেয়ার হয় (টাইটেল-কী)"""
+    try:
+        doc = await db.movies.find_one({"_id": ObjectId(movie_id)}, {"title": 1})
+        return doc["title"] if doc else None
+    except Exception:
+        return None
+
+VOTE_OPTIONS = {"must": "Must Watch", "good": "Good", "avg": "Average"}
+
+def _poll_percent(counts):
+    """দর্শক-পরামর্শ পার্সেন্ট = (Must Watch + Good) ÷ মোট ভোট × ১০০"""
+    total = sum(counts.values())
+    if not total: return 0
+    return int(round((counts.get("must", 0) + counts.get("good", 0)) * 100 / total))
+
+async def poll_snapshot(title: str, uid: int = 0):
+    """পোলের হিসাব — কাউন্ট সবসময় vb_votes থেকে লাইভ অ্যাগ্রিগেট (ভোট বদলালেও সবসময় সঠিক থাকে)"""
+    counts = {k: 0 for k in VOTE_OPTIONS}
+    async for row in db.vb_votes.aggregate([{"$match": {"title": title}}, {"$group": {"_id": "$option", "n": {"$sum": 1}}}]):
+        if row["_id"] in counts: counts[row["_id"]] = row["n"]
+    my = None
+    if uid:
+        doc = await db.vb_votes.find_one({"title": title, "uid": uid}, {"option": 1})
+        my = doc.get("option") if doc else None
+    return {"counts": counts, "total": sum(counts.values()), "percent": _poll_percent(counts), "user_vote": my}
+
+class VoteModel(BaseModel):
+    movie_id: str; option: str; initData: str
+
+@app.post("/api/web/poll/vote")
+async def web_poll_vote(d: VoteModel):
+    """🗳 ভোট দেওয়া/বদলানো — ভুয়া uid স্প্যাম আটকাতে initData ভেরিফাই করা হয়।
+    ইউজার আগে ভোট দিয়ে থাকলে $set দিয়ে নতুন অপশনে বদলে যাবে — উঠানোর (মুছে ফেলার) কোনো পথ নেই।"""
+    wuid, wname = tg_user_from_init(d.initData)
+    if not wuid or not validate_tg_data(d.initData): return {"ok": False}
+    if d.option not in VOTE_OPTIONS: return {"ok": False}
+    title = await movie_title_by_id(d.movie_id)
+    if not title: return {"ok": False}
+    now = datetime.datetime.utcnow()
+    await db.vb_votes.update_one(
+        {"title": title, "uid": wuid},
+        {"$set": {"option": d.option, "name": wname, "updated_at": now}, "$setOnInsert": {"created_at": now}},
+        upsert=True)
+    snap = await poll_snapshot(title, wuid)
+    return {"ok": True, **snap}
+
+@app.get("/api/web/poll/{movie_id}")
+async def web_poll(movie_id: str, uid: int = 0):
+    title = await movie_title_by_id(movie_id)
+    if not title: return {"ok": True, "counts": {}, "total": 0, "percent": 0, "user_vote": None}
+    return {"ok": True, **(await poll_snapshot(title, uid))}
 
 # ✅ UptimeRobot ও সেলফ-পিংয়ের Health Check Route
 @app.get("/ping")
@@ -3155,7 +3721,7 @@ async def send_file(d: SendRequestModel):
             if is_vip:
                 caption = base_caption + "\n\n💎 VIP সুবিধা: এই ফাইলটি কখনো ডিলিট হবে না!"
             else:
-                caption = base_caption + f"\n\n⏳ সতর্কতা: সিকিউরিটির জন্য এই ভিডিওটি {del_minutes} মিনিট পর অটোমেটিক ডিলিট হয়ে যাবে!"
+                caption = base_caption + f"\n\n⏳ সতর্কতা: সিকিউরিটির জন্য এই ভিডিওটি {del_minutes} মিনিট পর অটোমেটিক ডিলিট হয়ে যাবে!"
             
             # 🔗 মালিকের নির্দেশ (Movie Box-এর সেম সিস্টেম): ফাইল পাঠানোর সময় সাথে শেয়ার-লিঙ্কও যাবে —
             # ইউজার বন্ধুদের শেয়ার করলে বন্ধুও সেইম মুভির পেজে চলে আসবে
@@ -3284,18 +3850,35 @@ async def start():
     server = uvicorn.Server(config)
     asyncio.create_task(auto_delete_worker())
 
-    # 🔄 পোলিং-সুপারভাইজার: নেটওয়ার্ক খারাপ/অন্য কোথাও টোকেন কনফ্লিক্ট হলেও বট নিজে থেকে
-    # ১০ সেকেন্ড পর আবার polling চালু করে — তাই /start একদিনের জন্যও মরে থাকবে না
+    # 🔄 পোলিং-সুপারভাইজার + 🛡️ S2 পোলিং-লিজ (Movie Box-এর সেম সিস্টেম):
+    # নেটওয়ার্ক খারাপ/অন্য কোথাও টোকেন কনফ্লিক্ট হলেও বট নিজে থেকে ১০ সেকেন্ড পর আবার
+    # polling চালু করে — তাই /start একদিনের জন্যও মরে থাকবে না।
+    # 🛡️ ডিপ্লয়-ওভারল্যাপে দুই ইনস্ট্যান্স আপডেট ভাগাভাগি করে ফেলত → "মাঝে মাঝে উল্টাপাল্টা",
+    # ডাবল-প্রম্পট, বাটন মৃত্যু, /start মৃত্যু। লিজ = যেকোনো মুহূর্তে ঠিক ১টি ইনস্ট্যান্সই পোল করবে।
+    # 🛡️ drop_pending_updates শুধু প্রথম বুটে True — রিস্টার্টের পর পুরনো আপডেট-রিপ্লে হয়ে
+    # "প্রম্পট দুইবার আসা" বাগ আটকায়; ফ্ল্যাপ-রিট্রাইতে False — ইউজারদের আসল মেসেজ হারাবে না।
     async def polling_supervisor():
+        _first_boot = True
         while True:
+            if not await _lease_try_acquire():
+                # অন্য ইনস্ট্যান্স (সদ্য-বন্ধ হওয়া পুরনো ডিপ্লয়) এখনো লিজ ধরে আছে → অপেক্ষা
+                await asyncio.sleep(10)
+                continue
+            stop_evt = asyncio.Event()
+            refresher = asyncio.create_task(_lease_refresh_loop(stop_evt))
             try:
-                await bot.delete_webhook(drop_pending_updates=True)
+                await bot.delete_webhook(drop_pending_updates=_first_boot)
                 print("✅ Polling চালু — /start সহ সব কমান্ড এখন কাজ করবে।")
-                await dp.start_polling(bot)
+                await dp.start_polling(bot, drop_pending_updates=_first_boot)
                 break
             except Exception as e:
                 print(f"⚠️ Polling বন্ধ হয়েছিল ({e}) → ১০ সেকেন্ড পর আবার চালু হচ্ছে...")
+                _first_boot = False
                 await asyncio.sleep(10)
+            finally:
+                stop_evt.set()
+                refresher.cancel()
+                await _lease_release()
 
     await asyncio.gather(server.serve(), polling_supervisor())
 
