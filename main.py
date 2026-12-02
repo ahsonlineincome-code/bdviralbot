@@ -280,6 +280,10 @@ async def init_db():
     # 🗳️ রেটিং পোল (Movie Box-এর সেম সিস্টেম — এই বটের নিজের vb_votes): ইউনিক ইনডেক্স = এক ইউজার এক ভোট
     await db.vb_votes.create_index([("title", 1), ("uid", 1)], unique=True)
     await db.vb_votes.create_index("title")
+    # 🏷️ সিরিজ ট্যাগ (NEW/END — Movie Box-এর সেম সিস্টেম, এই বটের নিজের series_tags): এক টাইটেল = এক ট্যাগ
+    await db.series_tags.create_index("title", unique=True)
+    # ❤️ লাইক (Movie Box-এর সেম সিস্টেম — এই বটের নিজের movie_likes): এক টাইটেল = এক ডক (users অ্যারে)
+    await db.movie_likes.create_index("key", unique=True)
     # 🛡️ রিস্টার্ট-প্রুফ আপলোড-সেশন (এই বটের নিজের vb_upload_sessions — ৩ ঘণ্টা পর মঙ্গো নিজেই পুরনো সেশন মুছে ফেলে)
     await db.vb_upload_sessions.create_index("uid", unique=True)
     await db.vb_upload_sessions.create_index("updated_at", expireAfterSeconds=60 * 60 * 3)
@@ -1019,6 +1023,74 @@ async def set_watch_wait(m: types.Message):
         await m.answer(f"✅ Watch Now গেটের অপেক্ষা <b>{sec} সেকেন্ড</b> সেট হয়েছে। এখন Watch Now গেটে ইউজারকে অ্যাড পেজে অন্তত <b>{sec} সেকেন্ড</b> থাকতে হবে — টাইমার শেষ হলে ফিরে এসেই ফোন ভাইব্রেট করবে। (ডাউনলোড গেট আগের মতোই — /setadwait)", parse_mode="HTML")
     except: await m.answer("⚠️ /setwatchwait 5", parse_mode="HTML")
 
+# ==========================================
+# 🎬 সিরিজ পেজিনেশন + 🏷️ সিরিজ ট্যাগ (নতুন ফিচার — Movie Box-এর সেম সিস্টেম; আগের সব কমান্ড অক্ষত)
+# ==========================================
+@dp.message(Command("setseriespage"))
+async def set_series_page_cmd(m: types.Message):
+    # ডাউনলোড পপ-আপে প্রতি পেজে কতগুলো এপিসোড দেখাবে — শুধু অ্যাডমিন বদলাতে পারে
+    if m.from_user.id not in admin_cache: return
+    try: v = int(m.text.split(maxsplit=1)[1].strip())
+    except: return await m.answer("⚙️ লিখুন: <code>/setseriespage 10</code> (১-৫০ এর মধ্যে যেকোনো সংখ্যা)\n\nএটা ঠিক করে দিলে সিরিজের এপিসোড পেজে পেজে ভাগ হয়ে দেখাবে — ইউজাররা চিপ বা তীর বাটন চেপে পেজ সুইচ করবে, ⇅ Latest/Oldest দিয়ে ক্রম বদলাবে।", parse_mode="HTML")
+    v = min(50, max(1, v))
+    await db.settings.update_one({"id": "series_per_page"}, {"$set": {"value": v}}, upsert=True)
+    await m.answer(f"✅ সেভ হয়েছে! এখন থেকে সিরিজে প্রতি পেজে <b>{v}</b> গোটা এপিসোড দেখাবে — ইউজাররা পেজ সুইচ করে বাকিগুলো দেখবে।", parse_mode="HTML")
+
+# 🏷️ সিরিজ ট্যাগ (NEW/END) — শুধু অ্যাডমিন: /settag দিয়ে সিরিজ খুঁজে ইনলাইন বাটনে ট্যাগ সেট
+TAG_PENDING = {}  # {admin_id: [সার্চে পাওয়া টাইটেল লিস্ট]} — callback_data 64 বাইট লিমিট এড়াতে টাইটেল মেমোরিতে রাখা
+
+@dp.message(Command("settag"))
+async def set_tag_cmd(m: types.Message):
+    if m.from_user.id not in admin_cache: return
+    parts = (m.text or "").split(maxsplit=1)
+    q = parts[1].strip() if len(parts) > 1 else ""
+    if not q:
+        return await m.answer(
+            "🏷️ <b>সিরিজ ট্যাগ সেটিং</b>\n\n✍️ লিখুন: <code>/settag সিরিজের নাম</code>\nযেমন: <code>/settag Bachelor Point</code>\n\n"
+            "🆕 <b>NEW</b> = নতুন যোগ হয়েছে — ডাউনলোড পপ-আপে সবুজ ব্যাজ\n"
+            "🏁 <b>END</b> = সিরিজ শেষ — ডাউনলোড পপ-আপে হলুদ ব্যাজ\n"
+            "(ব্যাজ শুধু সর্বশেষ এপিসোডের ডাউনলোড বাটনেই দেখাবে)\n\n"
+            "🌐 অ্যাডমিন প্যানেলের Edit মোডাল থেকেও সেট করা যায়।",
+            parse_mode="HTML")
+    docs = await db.movies.find({"title": {"$regex": re.escape(q), "$options": "i"}}).to_list(200)
+    titles = list(dict.fromkeys(d["title"] for d in docs if d.get("title")))[:6]
+    if not titles:
+        return await m.answer("⚠️ এই নামে কোনো সিরিজ/মুভি পাওয়া যায়নি। নামের অংশ দিয়ে আবার চেষ্টা করুন।", parse_mode="HTML")
+    TAG_PENDING[m.from_user.id] = titles
+    rows = [[types.InlineKeyboardButton(text=f"🎬 {t[:38]}", callback_data=f"tagpick_{i}")] for i, t in enumerate(titles)]
+    await m.answer(f"🎯 <b>{len(titles)} টা ম্যাচ পাওয়া গেছে</b> — কোনটার ট্যাগ বদলাবেন?",
+                   reply_markup=types.InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("tagpick_"))
+async def tag_pick_callback(c: types.CallbackQuery):
+    if c.from_user.id not in admin_cache: return
+    try: idx = int(c.data.split("_", 1)[1]); titles = TAG_PENDING.get(c.from_user.id, []); title = titles[idx]
+    except Exception: return await c.answer("⚠️ আবার /settag দিন", show_alert=True)
+    cur = await db.series_tags.find_one({"title": title}); cur_tag = cur.get("tag", "") if cur else ""
+    TAG_PENDING[c.from_user.id] = [title]
+    kb = types.InlineKeyboardMarkup(inline_keyboard=[
+        [types.InlineKeyboardButton(text="🆕 NEW (নতুন যোগ হয়েছে)", callback_data="tagset_0_NEW")],
+        [types.InlineKeyboardButton(text="🏁 END (সিরিজ শেষ)", callback_data="tagset_0_END")],
+        [types.InlineKeyboardButton(text="❌ ট্যাগ সরিয়ে ফেলো", callback_data="tagset_0_OFF")],
+    ])
+    cur_text = f"বর্তমান ট্যাগ: <b>{cur_tag}</b>" if cur_tag else "বর্তমানে কোনো ট্যাগ নেই"
+    await c.message.edit_text(f"🎬 <b>{title}</b>\n\n{cur_text}\n\n👇 কোন ট্যাগ বসাবেন সিলেক্ট করুন:", reply_markup=kb, parse_mode="HTML")
+    await c.answer()
+
+@dp.callback_query(F.data.startswith("tagset_"))
+async def tag_set_callback(c: types.CallbackQuery):
+    if c.from_user.id not in admin_cache: return
+    try:
+        _, idx, tag = c.data.split("_", 2); title = TAG_PENDING[c.from_user.id][int(idx)]
+    except Exception: return await c.answer("⚠️ আবার /settag দিন", show_alert=True)
+    tag = tag.upper()
+    if tag in ("NEW", "END"): await db.series_tags.update_one({"title": title}, {"$set": {"tag": tag}}, upsert=True)
+    else:
+        tag = ""; await db.series_tags.delete_one({"title": title})
+    icon = "🆕" if tag == "NEW" else ("🏁" if tag == "END" else "🗑️")
+    await c.message.edit_text(f"{icon} <b>{title}</b>\n\n✅ ট্যাগ সেভ হয়েছে: <b>{tag or 'কোনো ট্যাগ নেই'}</b>\n\nওয়েব অ্যাপে সাথে সাথেই সব ইউজার দেখতে পাবে।", parse_mode="HTML")
+    await c.answer("✅ সেভ হয়েছে!")
+
 @dp.message(Command("settime"))
 async def set_delete_time(m: types.Message):
     if m.from_user.id not in admin_cache: return
@@ -1255,6 +1327,38 @@ def _post_quals(data):
     quals = [f.get("quality") for f in files if f.get("quality")]
     if not quals and data.get("quality"): quals = [data["quality"]]
     return quals or ["HD"]
+
+# 🎬 এপিসোড ন্যাচারাল সর্ট (Movie Box-এর সেম সিস্টেম): আগে "EP 10" টেক্সট-সর্টে "EP 2"-এর আগে
+# এসে ভুল ক্রমে দেখাত — এখন সংখ্যা ধরে EP 1, 2, ... 10। শুধু দেখানোর সময় সাজানো হয়;
+# DB/ফাইল-ডেলিভারি/ব্যান্ডউইথ সিস্টেমে কোনো প্রভাব নেই।
+def _episode_sort_key(f):
+    q = str(f.get("quality", ""))
+    nums = re.findall(r"\d+", q)
+    return (int(nums[0]) if nums else 10**9, q)
+
+def sort_series_files(files):
+    try:
+        return sorted(files, key=_episode_sort_key)
+    except Exception:
+        return files
+
+# 🏷️ সিরিজ ট্যাগ (NEW/END): টাইটেল-ভিত্তিক ট্যাগ মুভি-লিস্ট রেসপন্সের সাথেই এমবেড হয় —
+# ইউজারের ব্রাউজার থেকে অতিরিক্ত কোনো রিকোয়েস্ট লাগে না (ব্যান্ডউইথ-জিরো সিস্টেম অক্ষত)
+async def attach_series_tags(movies):
+    try:
+        titles = []
+        for m in movies:
+            t = m.get("title") or m.get("_id")
+            if t and t not in titles: titles.append(t)
+        if not titles: return
+        tag_map = {}
+        async for t in db.series_tags.find({"title": {"$in": titles}}):
+            tag_map[t["title"]] = t.get("tag", "")
+        for m in movies:
+            t = m.get("title") or m.get("_id")
+            m["tag"] = tag_map.get(t, "")
+    except Exception:
+        pass
 
 def _is_series_quals(quals):
     """কোয়ালিটি টোকেনগুলো পর্ব-ধাঁচের (EP/AP) কিনা — হলে ক্যাপশনে 'Episodes', নাহলে 'Quality'"""
@@ -1709,6 +1813,16 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             .b-green { background:rgba(16,185,129,.15); color:var(--ok); } .b-red { background:rgba(239,68,68,.15); color:var(--bad); }
             .link-cell { max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--sky); font-size:12px; }
             .tail-badge { display:inline-block; background:var(--card2); border:1px solid var(--line); border-radius:6px; padding:1px 6px; font-size:10px; color:var(--acc2); font-family:Consolas,monospace; margin-left:6px; }
+            /* 🏷️ সিরিজ ট্যাগ (নতুন ফিচার): এডিট মোডালের সিলেক্টর + মুভি টেবিলের ব্যাজ */
+            .tag-selector { display:flex; gap:8px; flex-wrap:wrap; }
+            .tag-opt { border:1px solid var(--line); background:#0e1729; color:var(--txt); padding:9px 16px; border-radius:10px; cursor:pointer; font-weight:700; font-size:13px; transition:.2s; }
+            .tag-opt:hover { border-color:#33456e; }
+            .tag-opt.selected-off { background:rgba(132,148,181,.15); color:#fff; border-color:var(--mut); }
+            .tag-opt.selected-new { background:#10b981; color:#fff; border-color:#10b981; box-shadow:0 0 10px rgba(16,185,129,.4); }
+            .tag-opt.selected-end { background:#f59e0b; color:#1e293b; border-color:#f59e0b; box-shadow:0 0 10px rgba(245,158,11,.4); }
+            .table-tag { padding:2px 8px; border-radius:10px; font-size:10.5px; font-weight:800; margin-left:6px; display:inline-block; }
+            .table-tag.new { background:rgba(16,185,129,.2); color:#34d399; }
+            .table-tag.end { background:rgba(245,158,11,.2); color:#fbbf24; }
             /* Forms */
             .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
             input[type=text], input[type=number], select {
@@ -1847,6 +1961,13 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     <button class="btn btn-grad" onclick="saveGate()"><i class="fa-solid fa-floppy-disk"></i> সেটিংস সেভ করুন</button>
                     <span class="sub" style="font-size:12px; color:var(--mut);">বট কমান্ড /setadwait, /setwatchwait, /setadcount-এর সাথে সিঙ্ক করা — যেকোনো জায়গা থেকে বদলান</span>
                 </div>
+                <!-- 🎬 সিরিজ পেজিনেশন (নতুন ফিচার): ডাউনলোড পপ-আপে প্রতি পেজে কতগুলো এপিসোড — অ্যাডমিন সেট করবেন -->
+                <div class="row" style="margin-top:16px; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <label style="font-size:13px; font-weight:700;">🎬 সিরিজ পেজিনেশন — পপ-আপে প্রতি পেজে এপিসোড:</label>
+                    <input type="number" id="seriesPerPageInput" min="1" max="50" value="10" style="width:80px; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:#0e1729; color:#fff; font-weight:700; text-align:center;">
+                    <button class="btn btn-grad" onclick="saveSeriesPerPage()" style="padding:8px 14px;"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
+                    <span class="sub" style="font-size:12px; color:var(--mut);">১–৫০ (ডিফল্ট ১০)। বট কমান্ড /setseriespage-এর সাথে সিঙ্ক করা। ইউজাররা চিপ/তীর দিয়ে পেজ সুইচ করবে, ⇅ Latest/Oldest দিয়ে ক্রম বদলাবে।</span>
+                </div>
                 <div class="note">🛡️ <b>সিস্টেমটা যেভাবে চলে (Movie Box BD-এর মতো):</b> প্রতিটি ডাউনলোড ক্লিকে fresh গেট → সার্ভার র‍্যান্ডম লিংক দেয় → ইউজার অ্যাড পেজে থাকার সময় সার্ভারে জমা হয় (visibility + blur-বিকন, PC-তেও কাজ করে) → ফিরে এসে সার্ভার যাচাই করে → ভেরিফাইড গেট ছাড়া /api/send ফাইল দেয় না। গেটে কোনো টাইম-লিমিট নেই — যখন ভেরিফাই করবে তখনই। সময়ের আগে ফিরলে "আবার চেষ্টা করুন" মেসেজ। VIP ইউজার গেট-ফ্রি। আনলক ১৫ মিনিট valid — একবার ডেলিভারির পর গেট খরচ হয়ে যায় (রিপ্লে বন্ধ)।</div>
             </section>
 
@@ -1872,7 +1993,15 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 <div style="margin-bottom:12px;"><label style="display:block; font-size:12px; color:var(--mut); margin-bottom:5px;">টাইটেল</label><input type="text" id="editTitle" style="width:100%;"></div>
                 <div style="margin-bottom:12px;"><label style="display:block; font-size:12px; color:var(--mut); margin-bottom:5px;">পোস্টার File ID</label><input type="text" id="editPhoto" style="width:100%;" placeholder="নতুন Telegram File ID"></div>
                 <div style="margin-bottom:12px;"><label style="display:block; font-size:12px; color:var(--mut); margin-bottom:5px;">কোয়ালিটি</label><input type="text" id="editQuality" style="width:100%;"></div>
-                <div style="margin-bottom:12px;"><label style="display:block; font-size:12px; color:var(--mut); margin-bottom:5px;">সাল</label><input type="text" id="editYear" style="width:100%;"></div>
+                <!-- 🏷️ সিরিজ ট্যাগ (নতুন ফিচার): NEW/END বেছে Save চাপলে পুরো সিরিজে প্রযোজ্য।
+                     ⚠️ এই বটে সাল নেই (মালিকের নির্দেশ) — এডিট মোডালেও সাল ফিল্ড নেই। -->
+                <div style="margin-bottom:12px;"><label style="display:block; font-size:12px; color:var(--mut); margin-bottom:5px;">🏷️ Series Tag — NEW / END (পুরো সিরিজে প্রযোজ্য, Save চাপলেই সবার কাছে চলে যাবে)</label>
+                    <div class="tag-selector" id="tagSelector">
+                        <button type="button" class="tag-opt selected-off" data-tag="" onclick="pickTag('', this)">ট্যাগ নেই</button>
+                        <button type="button" class="tag-opt" data-tag="NEW" onclick="pickTag('NEW', this)">NEW</button>
+                        <button type="button" class="tag-opt" data-tag="END" onclick="pickTag('END', this)">END</button>
+                    </div>
+                </div>
                 <div class="row">
                     <button class="btn btn-grad" style="flex:1;" onclick="saveMovieEdit()"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
                     <button class="btn btn-ghost" style="flex:1;" onclick="document.getElementById('editModal').style.display='none'">বাতিল</button>
@@ -1890,7 +2019,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 btn.classList.add('active');
                 if (name === 'overview') { fetchStats(); fetchFunnel(); }
                 if (name === 'ads') fetchConfig();
-                if (name === 'gate') fetchConfig();
+                if (name === 'gate') { fetchConfig(); loadSeriesPerPage(); }  // 🎬 সিরিজ পেজিনেশন সেটিং-ও লোড
             }
 
             /* ═══ 📊 STATS + FUNNEL ═══ */
@@ -1969,6 +2098,18 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     const d = await res.json(); if (d.ok) showToast('✅ গেট সেটিংস সেভ হয়েছে — এখনই সব ইউজারের জন্য চালু', true); else showToast('❌ ব্যর্থ', false);
                 } catch(e) { showToast('❌ এরর', false); } }
 
+            /* ═══ 🎬 সিরিজ পেজিনেশন (নতুন ফিচার) ═══ */
+            async function saveSeriesPerPage() {
+                const v = parseInt(document.getElementById('seriesPerPageInput').value);
+                if (!v || v < 1 || v > 50) { showToast('⚠️ ১–৫০ এর মধ্যে সংখ্যা দিন', false); return; }
+                try { const res = await fetch('/api/admin/series-per-page', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({value: v}) });
+                    const d = await res.json(); if (d.ok) showToast('✅ সেভ হয়েছে — এখন পপ-আপে প্রতি পেজে ' + d.value + 'টি এপিসোড', true); else showToast('❌ ব্যর্থ', false);
+                } catch(e) { showToast('❌ এরর', false); } }
+            async function loadSeriesPerPage() {
+                try { const res = await fetch('/api/settings/public'); const s = await res.json();
+                    document.getElementById('seriesPerPageInput').value = Math.max(1, s.series_per_page || 10);
+                } catch(e) {} }
+
             /* ═══ 🎬 MOVIES ═══ */
             let allMovies = [];
             async function fetchMovies() { try { const res = await fetch('/api/admin/movies'); allMovies = await res.json();
@@ -1977,7 +2118,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 const tbody = document.getElementById('movieTableBody');
                 if (!list.length) { tbody.innerHTML = '<tr><td colspan="4" class="empty">কোনো মুভি নেই</td></tr>'; return; }
                 tbody.innerHTML = list.map(m => '<tr id="row-' + m._id + '">' +
-                    '<td><strong>' + (m.title || '') + '</strong><br><small style="color:var(--mut)">ID: ' + m._id + '</small></td>' +
+                    '<td><strong>' + (m.title || '') + '</strong>' + (m.tag === 'NEW' ? '<span class="table-tag new">NEW</span>' : (m.tag === 'END' ? '<span class="table-tag end">END</span>' : '')) + '<br><small style="color:var(--mut)">ID: ' + m._id + '</small></td>' +
                     '<td>' + (m.quality || 'N/A') + '</td>' +
                     '<td><span class="badge b-blue"><i class="fa-solid fa-eye"></i> ' + (m.clicks || 0) + '</span></td>' +
                     '<td><button class="btn btn-ghost btn-mini" onclick="openEditModal(\'' + m._id + '\')" style="margin-right:6px;"><i class="fa-solid fa-pen"></i> এডিট</button>' +
@@ -1988,22 +2129,35 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             async function deleteMovie(id) { if (!confirm('এই ফাইল মুছবেন?')) return;
                 try { const res = await fetch('/api/admin/movie/' + id, { method: 'DELETE' }); const d = await res.json();
                     if (d.ok) { const r = document.getElementById('row-' + id); if (r) r.remove(); allMovies = allMovies.filter(m => m._id !== id); document.getElementById('movieTotal').innerText = allMovies.length; fetchStats(); showToast('🗑️ মুছে ফেলা হয়েছে', true); } } catch(e) {} }
+            // 🏷️ ট্যাগ সিলেক্টর (নতুন ফিচার): Edit মোডালে NEW/END বেছে Save চাপলে পুরো সিরিজে প্রয়োগ
+            let currentEditTag = '';
+            function pickTag(tag, btnEl) {
+                currentEditTag = tag;
+                document.querySelectorAll('#tagSelector .tag-opt').forEach(function(b) { b.classList.remove('selected-new', 'selected-end', 'selected-off'); });
+                btnEl.classList.add(tag === 'NEW' ? 'selected-new' : (tag === 'END' ? 'selected-end' : 'selected-off'));
+            }
+            function applyTagSelection(tag) {
+                document.querySelectorAll('#tagSelector .tag-opt').forEach(function(b) {
+                    b.classList.remove('selected-new', 'selected-end', 'selected-off');
+                    if ((b.dataset.tag || '') === tag) b.classList.add(tag === 'NEW' ? 'selected-new' : (tag === 'END' ? 'selected-end' : 'selected-off'));
+                });
+            }
             function openEditModal(id) { const m = allMovies.find(x => x._id === id); if (!m) return;
                 document.getElementById('editId').value = m._id; document.getElementById('editTitle').value = m.title || '';
                 document.getElementById('editPhoto').value = m.photo_id || ''; document.getElementById('editQuality').value = m.quality || '';
-                document.getElementById('editYear').value = m.year || '';
+                currentEditTag = m.tag || ''; applyTagSelection(currentEditTag);
                 document.getElementById('editModal').style.display = 'flex'; }
             async function saveMovieEdit() {
                 const id = document.getElementById('editId').value;
                 const data = { title: document.getElementById('editTitle').value, photo_id: document.getElementById('editPhoto').value,
-                    quality: document.getElementById('editQuality').value, year: document.getElementById('editYear').value };
+                    quality: document.getElementById('editQuality').value, tag: currentEditTag };  // ⚠️ সাল নেই (মালিকের নির্দেশ) — ট্যাগ পুরো সিরিজে যায়
                 try { const res = await fetch('/api/admin/movie/' + id, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) });
                     const r = await res.json();
                     if (r.ok) { showToast('✅ মুভি আপডেট হয়েছে', true); document.getElementById('editModal').style.display = 'none'; fetchMovies(); }
                     else showToast('❌ ' + (r.detail || 'এরর'), false); } catch(e) { showToast('❌ এরর', false); } }
 
             /* ═══ BOOT ═══ */
-            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies();
+            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage();  // 🎬 সিরিজ পেজিনেশন সেটিং-ও বুটে লোড
             setInterval(fetchStats, 60000); setInterval(fetchFunnel, 120000);
         </script>
     </body></html>'''
@@ -2053,6 +2207,7 @@ async def get_recent_movies():
 async def admin_movies(auth: bool = Depends(verify_admin)):
     movies = await db.movies.find({}).sort("created_at", -1).to_list(1000)
     for m in movies: m["_id"] = str(m["_id"])
+    await attach_series_tags(movies)  # 🏷️ প্যানেল টেবিলেও ট্যাগ ব্যাজ দেখাবে
     return movies
 
 @app.delete("/api/admin/movie/{movie_id}")
@@ -2076,15 +2231,94 @@ async def user_ping(request: Request):
 
 @app.put("/api/admin/movie/{movie_id}")
 async def update_movie(movie_id: str, movie_data: dict = Body(...), auth: bool = Depends(verify_admin)):
+    # 🏷️ ট্যাগ (নতুন ফিচার — Movie Box-এর সেম সিস্টেম): পুরো সিরিজের (একই টাইটেল) উপর প্রযোজ্য —
+    # series_tags কালেকশনে সেভ, মুভি ডকে লেখা হয় না। সেভ করলেই সব ইউজারের কাছে সাথে সাথে দেখা যায় (লিস্ট API-তে এমবেড)।
+    had_tag = "tag" in movie_data
+    if had_tag:
+        doc = await db.movies.find_one({"_id": ObjectId(movie_id)})
+        title_for_tag = (movie_data.get("title") or "").strip() or (doc.get("title", "") if doc else "")
+        if title_for_tag:
+            tag = (str(movie_data["tag"]) or "").strip().upper()
+            if tag in ("NEW", "END"): await db.series_tags.update_one({"title": title_for_tag}, {"$set": {"tag": tag}}, upsert=True)
+            else: await db.series_tags.delete_one({"title": title_for_tag})
+        movie_data = {k: v for k, v in movie_data.items() if k != "tag"}
+
     # খালি ভ্যালু ফিল্টার করা
     update_data = {k: v for k, v in movie_data.items() if v is not None and v != ""}
-    
+
     # ডাটাবেস আপডেট
-    result = await db.movies.update_one({"_id": ObjectId(movie_id)}, {"$set": update_data})
-    
-    if result.modified_count > 0:
+    result = await db.movies.update_one({"_id": ObjectId(movie_id)}, {"$set": update_data}) if update_data else None
+
+    if (result and result.modified_count > 0) or had_tag:
         return {"ok": True, "message": "Movie updated successfully"}
     raise HTTPException(status_code=400, detail="Failed to update movie")
+
+# 🏷️ সিরিজ ট্যাগ (NEW/END) — অ্যাডমিন প্যানেল/বট থেকে সেট/সরানো; পুরো সিরিজ (একই টাইটেল) একটাই ট্যাগ
+@app.get("/api/admin/series-tag")
+async def get_series_tag(title: str = "", auth: bool = Depends(verify_admin)):
+    t = await db.series_tags.find_one({"title": title})
+    return {"ok": True, "title": title, "tag": (t.get("tag", "") if t else "")}
+
+@app.post("/api/admin/series-tag")
+async def set_series_tag(data: dict = Body(...), auth: bool = Depends(verify_admin)):
+    title = (data.get("title") or "").strip()
+    tag = (data.get("tag") or "").strip().upper()
+    if not title: raise HTTPException(status_code=400, detail="title required")
+    if tag not in ("NEW", "END", ""): raise HTTPException(status_code=400, detail="tag must be NEW/END/empty")
+    if tag: await db.series_tags.update_one({"title": title}, {"$set": {"tag": tag}}, upsert=True)
+    else: await db.series_tags.delete_one({"title": title})
+    return {"ok": True, "title": title, "tag": tag}
+
+# 🎬 সিরিজ পেজিনেশন সেটিং — ডাউনলোড পপ-আপে প্রতি পেজে কতগুলো এপিসোড দেখাবে (প্যানেল/বট — দুই জায়গাই সিঙ্কড)
+@app.post("/api/admin/series-per-page")
+async def set_series_per_page(value: int = Body(..., embed=True), auth: bool = Depends(verify_admin)):
+    v = min(50, max(1, int(value)))
+    await db.settings.update_one({"id": "series_per_page"}, {"$set": {"value": v}}, upsert=True)
+    return {"ok": True, "value": v}
+
+# ✅ পাবলিক সেটিংস: ওয়েব অ্যাপ গেট-সেটিং (ad_wait/ad_count/watch_wait) ও সিরিজ পেজিনেশন
+# (series_per_page) জানার জন্য — অ্যাডমিন যা সেট করবেন সব ইউজারের কাছে সাথে সাথে চলে যায়
+@app.get("/api/settings/public")
+async def get_public_settings():
+    try:
+        aw, ac = await gate_get_settings()
+        ww = await watch_wait_get()
+        # 🎬 সিরিজ পেজিনেশন: ডাউনলোড পপ-আপে প্রতি পেজে কতগুলো এপিসোড (অ্যাডমিন সেট করেন, ডিফল্ট ১০)
+        sp = await get_setting("series_per_page", 10)
+        try: sp = max(1, min(50, int(sp)))
+        except: sp = 10
+        return {"ok": True, "ad_count": ac, "ad_wait": aw, "watch_wait": ww, "series_per_page": sp}
+    except Exception:
+        return {"ok": True, "ad_count": 1, "ad_wait": 10, "watch_wait": 5, "series_per_page": 10}
+
+# ❤️ লাইক (Movie Box-এর সেম সিস্টেম — এই বটের নিজের movie_likes): টাইটেল-কী, ইউনিক ইউজার লিস্ট;
+# লাইক উঠানো যায় (আবার চাপলে), ভুয়া uid initData-ভেরিফাই দিয়ে আটকানো
+class MovieActionModel(BaseModel):
+    movie_id: str; initData: str
+
+@app.get("/api/web/like/{movie_id}")
+async def web_like_get(movie_id: str, uid: int = 0):
+    title = await movie_title_by_id(movie_id)
+    if not title: return {"ok": True, "liked": False, "likes": 0}
+    doc = await db.movie_likes.find_one({"key": title})
+    return {"ok": True, "liked": bool(uid and doc and uid in doc.get("users", [])), "likes": len(doc.get("users", [])) if doc else 0}
+
+@app.post("/api/web/like/toggle")
+async def web_like_toggle(d: MovieActionModel):
+    wuid, _ = tg_user_from_init(d.initData)
+    if not wuid or not validate_tg_data(d.initData): return {"ok": False}
+    title = await movie_title_by_id(d.movie_id)
+    if not title: return {"ok": False}
+    doc = await db.movie_likes.find_one({"key": title})
+    liked = bool(doc and wuid in doc.get("users", []))
+    if liked:
+        await db.movie_likes.update_one({"key": title}, {"$pull": {"users": wuid}}, upsert=True)
+        liked = False
+    else:
+        await db.movie_likes.update_one({"key": title}, {"$addToSet": {"users": wuid}}, upsert=True)
+        liked = True
+    doc = await db.movie_likes.find_one({"key": title})
+    return {"ok": True, "liked": liked, "likes": len(doc.get("users", [])) if doc else 0}
 
 # ==========================================
 # Get Photo ID for Admin Panel
@@ -2452,12 +2686,58 @@ async def web_ui(request: Request):
             text-overflow: ellipsis; 
             margin-bottom: 2px;
          }
-         .movie-meta-slider { 
-            font-size: 10px; 
-            color: #94a3b8; 
-            display: flex; 
+         .movie-meta-slider {
+            font-size: 10px;
+            color: #94a3b8;
+            display: flex;
             justify-content: space-between;
          }
+
+         /* ═══ Movie Box-এর সেম আপডেট (এই বটের লাল থিমে): অ্যানিমেটেড ডাউনলোড বাটন + সিরিজ পেজিনেশন + 🏷️ ট্যাগ ব্যাজ + ❤️ লাইক ═══ */
+         .dl-file-btn { position: relative; overflow: hidden; transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease; animation: filePop .3s ease both; }
+         @keyframes filePop { from { opacity: 0; transform: translateY(10px) scale(.95); } to { opacity: 1; transform: none; } }
+         .dl-file-btn::after { content: ''; position: absolute; top: 0; left: -130%; width: 55%; height: 100%; background: linear-gradient(105deg, transparent, rgba(255,255,255,.10), transparent); transform: skewX(-18deg); animation: dlShimmer 3.4s ease-in-out infinite; pointer-events: none; }
+         .dl-file-btn.unlocked::after { background: linear-gradient(105deg, transparent, rgba(16,185,129,.18), transparent); animation-duration: 2.4s; }
+         .dl-file-btn:hover { transform: translateY(-2px); box-shadow: 0 10px 26px rgba(239,68,68,.25); }
+         .dl-file-btn.unlocked:hover { box-shadow: 0 10px 26px rgba(16,185,129,.28); }
+         .dl-file-btn i { animation: lockPulse 2.6s ease-in-out infinite; }
+         .dl-file-btn.unlocked i { animation: unlockGlow 2.6s ease-in-out infinite; }
+         @keyframes dlShimmer { 0% { left: -130%; } 55% { left: 140%; } 100% { left: 140%; } }
+         @keyframes lockPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.16); } }
+         @keyframes unlockGlow { 0%, 100% { text-shadow: 0 0 3px rgba(16,185,129,.25); } 50% { text-shadow: 0 0 12px rgba(16,185,129,.85); } }
+         .dl-file-btn .dl-chev { font-size: 12px; color: #64748b; animation: none; }
+         /* 🎬 সিরিজ পেজিনেশন: এপিসোড পেজ চিপ + ‹ › তীর + ⇅ Latest/Oldest ক্রম-টগল */
+         .ep-pagination { display: flex; align-items: center; gap: 8px; margin: 4px 0 10px; }
+         .ep-chip-row { flex: 1; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px; }
+         .ep-chip-row::-webkit-scrollbar { display: none; }
+         .ep-page-chip { flex-shrink: 0; padding: 7px 12px; border-radius: 999px; border: 1px solid #ef4444; background: transparent; color: #fca5a5; font-weight: 700; font-size: 12px; cursor: pointer; white-space: nowrap; transition: all .18s ease; }
+         .ep-page-chip.active { background: linear-gradient(45deg, #ef4444, #dc2626); color: #fff; border-color: #ef4444; animation: chipGlow 2.8s ease-in-out infinite; }
+         @keyframes chipGlow { 0%, 100% { box-shadow: 0 4px 14px rgba(239,68,68,.35); } 50% { box-shadow: 0 4px 20px rgba(239,68,68,.6); } }
+         .ep-nav-btn { flex-shrink: 0; width: 34px; height: 34px; border-radius: 50%; border: 1px solid #ef4444; background: transparent; color: #fca5a5; cursor: pointer; font-size: 12px; transition: all .18s ease; }
+         .ep-nav-btn:hover:not(:disabled) { background: rgba(239,68,68,.15); }
+         .ep-nav-btn:disabled { opacity: .35; cursor: default; }
+         .ep-order-btn { flex-shrink: 0; padding: 8px 12px; border-radius: 999px; border: 1px solid #ef4444; background: rgba(239,68,68,.08); color: #fca5a5; font-weight: 700; font-size: 11.5px; cursor: pointer; white-space: nowrap; transition: all .18s ease; display: flex; align-items: center; gap: 6px; }
+         .ep-order-btn:hover { background: rgba(239,68,68,.18); transform: translateY(-1px); }
+         .ep-page-indicator { text-align: center; font-size: 12px; color: #94a3b8; margin: 2px 0 10px; }
+         .ep-page-indicator i { color: #f87171; }
+         body.oled-mode .ep-page-chip, body.oled-mode .ep-nav-btn, body.oled-mode .ep-order-btn { border-color: #b91c1c; }
+         /* 🏷️ NEW/END ট্যাগ ব্যাজ — শুধুমাত্র সর্বশেষ এপিসোডের ডাউনলোড বাটনে (সিস্টেমে অন্য কোথাও নেই — মালিকের নির্দেশ) */
+         .ep-tag-badge { position: absolute; top: 8px; right: 12px; padding: 2.5px 9px; border-radius: 999px; font-size: 10px; font-weight: 800; letter-spacing: .6px; box-shadow: 0 3px 8px rgba(0,0,0,.45); animation: badgePop .35s cubic-bezier(.2,.9,.3,1.4) both; z-index: 2; }
+         .ep-tag-badge.tag-new { background: linear-gradient(135deg, #10b981, #059669); color: #fff; }
+         .ep-tag-badge.tag-end { background: linear-gradient(135deg, #f59e0b, #d97706); color: #1e293b; }
+         @keyframes badgePop { from { opacity: 0; transform: scale(.5); } to { opacity: 1; transform: scale(1); } }
+         /* ❤️ লাইক বাটন + ইউনিক এনগেজমেন্ট অ্যানিমেশন (হার্ট বার্স্ট + পপ + গ্লো) */
+         .act-btn { padding: 13px; border-radius: 12px; font-weight: 800; font-size: 14px; border: none; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; font-family: 'Inter', sans-serif; width: 100%; }
+         .act-btn:active { transform: scale(0.97); }
+         .act-like { background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.5); color: #f87171; }
+         .act-like.liked { background: linear-gradient(45deg,#ef4444,#b91c1c); color: #fff; border-color: #ef4444; }
+         .like-pop { animation: likePop .35s cubic-bezier(.2,2.2,.4,1); }
+         @keyframes likePop { 0% { transform: scale(1); } 45% { transform: scale(1.18); } 100% { transform: scale(1); } }
+         .act-like.liked { animation: likeGlow .6s ease; }
+         @keyframes likeGlow { 0% { box-shadow: 0 0 0 0 rgba(239,68,68,.55); } 100% { box-shadow: 0 0 0 14px rgba(239,68,68,0); } }
+         .burst-heart { position: fixed; pointer-events: none; z-index: 9999; animation: heartFly .85s ease-out forwards; }
+         @keyframes heartFly { 0% { transform: translate(0,0) scale(.5); opacity: 1; } 70% { opacity: .9; } 100% { transform: translate(var(--tx), var(--ty)) scale(1.35); opacity: 0; } }
+         @media (prefers-reduced-motion: reduce) { .dl-file-btn, .dl-file-btn i, .dl-file-btn::after, .ep-page-chip.active, .ep-tag-badge, .act-like.liked { animation: none !important; } }
 
         </style>
     </head>
@@ -2544,6 +2824,10 @@ async def web_ui(request: Request):
                 <div class="banner-slot" id="bannerDetail"></div>
                 <div id="fileButtonsContainer"></div>
                 <button class="dl-file-btn unlocked" style="background: linear-gradient(45deg, #2563eb, #1e40af);" onclick="shareCurrentMovie()"><span><i class="fa-solid fa-share-nodes"></i> 🔗 লিংক কপি করে শেয়ার করুন</span></button>
+                <!-- ❤️ লাইক (Movie Box-এর সেম সিস্টেম): হার্ট পপ + ছোট হার্ট উড়া + কাউন্ট; আবার চাপলে লাইক উঠে যায় -->
+                <div style="margin: 4px 0 6px;">
+                    <button id="likeBtn" class="act-btn act-like" onclick="toggleLike()"><i class="fa-regular fa-heart"></i> Like</button>
+                </div>
                 <!-- 🗳️ রেটিং পোল (Movie Box-এর সেম সিস্টেম): দর্শকের ভোট — এক ইউজার এক ভোট,
                      বদলানো যায় উঠানো যায় না; Must Watch / Good / Average (Worst নেই — মালিকের নির্দেশ) -->
                 <div class="poll-wrap" id="pollWrap">
@@ -2645,7 +2929,7 @@ async def web_ui(request: Request):
             let isAdmin = false; // Admin Variable
             let activeCat = "Home"; let userFavs = []; let active18Btn = null; let activeFileId = null; let activeIsAdult = false; let adStartTime = 0; let currentViewMovies = []; let BOT_USER = "__BOT_USER__"; let currentDetailId = "";
             // 🛡️ সার্ভার-সাইড গেট স্টেট (Movie Box BD-এর সেম সিস্টেম): gate_id/away-time সার্ভারেই আসল
-            let adSettings = { ad_wait: __AD_WAIT__, ad_count: __AD_COUNT__ };
+            let adSettings = { ad_wait: __AD_WAIT__, ad_count: __AD_COUNT__, series_per_page: 10 };
             let currentGateId = null; let gateOpening = false; let adRound = 0; let adBuzzDone = false; let adAutoTriggered = false;  // 📡 অটো-সেন্ড ফ্লো গার্ড (Movie Box-এর সেম সিস্টেম): একবারই ট্রিগার
 
             // 📳 ভাইব্রেশন হেল্পার (মালিকের নির্দেশ) — বট আর কোনো "🔔" মেসেজ পাঠায় না; ফোন কাঁপবে মিনি অ্যাপের নিজের কলে:
@@ -2767,7 +3051,7 @@ async def web_ui(request: Request):
                     const res = await fetch('/api/list?cat='+activeCat+'&uid='+uid+'&page='+page); 
                     const data = await res.json(); 
                     currentViewMovies = data.movies || []; 
-                    let cardsHtml = currentViewMovies.map(function(m, index) { return createMovieCard(m, index); }); if(cardsHtml.length > 4) cardsHtml.splice(4, 0, sponsoredCardHtml()); if(cardsHtml.length > 11) cardsHtml.splice(11, 0, sponsoredCardHtml()); list.innerHTML = cardsHtml.length > 0 ? cardsHtml.join('') : '<p style="text-align:center; color:#64748b; padding:30px;">কোনো মুভি পাওয়া যায়নি!</p>'; 
+                    let cardsHtml = currentViewMovies.map(function(m, index) { return createMovieCard(m, index, 'home'); }); if(cardsHtml.length > 4) cardsHtml.splice(4, 0, sponsoredCardHtml()); if(cardsHtml.length > 11) cardsHtml.splice(11, 0, sponsoredCardHtml()); list.innerHTML = cardsHtml.length > 0 ? cardsHtml.join('') : '<p style="text-align:center; color:#64748b; padding:30px;">কোনো মুভি পাওয়া যায়নি!</p>';
                     renderPagination(data.total_pages, homeCurrentPage, 'paginationHome', 'loadHomeMovies'); 
                 } catch(e) {} 
             }
@@ -2781,7 +3065,7 @@ async def web_ui(request: Request):
                     const res = await fetch('/api/list?q='+encodeURIComponent(q)+'&uid='+uid+'&page='+page); 
                     const data = await res.json(); 
                     currentViewMovies = data.movies || []; 
-                    let cardsHtmlS = currentViewMovies.map(function(m, index) { return createMovieCard(m, index); }); if(cardsHtmlS.length > 4) cardsHtmlS.splice(4, 0, sponsoredCardHtml()); list.innerHTML = cardsHtmlS.length > 0 ? cardsHtmlS.join('') : '<p style="text-align:center; color:#64748b;">খুঁজে পাওয়া যায়নি!</p>'; 
+                    let cardsHtmlS = currentViewMovies.map(function(m, index) { return createMovieCard(m, index, 'search'); }); if(cardsHtmlS.length > 4) cardsHtmlS.splice(4, 0, sponsoredCardHtml()); list.innerHTML = cardsHtmlS.length > 0 ? cardsHtmlS.join('') : '<p style="text-align:center; color:#64748b;">খুঁজে পাওয়া যায়নি!</p>';
                     renderPagination(data.total_pages, searchCurrentPage, 'paginationSearch', 'searchMovies'); 
                 } catch(e) {} 
             }
@@ -2801,14 +3085,15 @@ async def web_ui(request: Request):
                 window.scrollTo({top:0, behavior:'smooth'});
             }
 
-            function createMovieCard(m, index) { 
-                let isFav = userFavs.includes(m._id); 
+            function createMovieCard(m, index, srcName) {
+                let isFav = userFavs.includes(m._id);
                 let isAdult = m.categories && m.categories.includes("Adult Content");
                 let isVerified = localStorage.getItem('isAdult') === 'true';
-                let catsHtml = (m.categories || []).map(function(c) { return `<span class="movie-cat-tag">${c}</span>`; }).join(''); 
+                let catsHtml = (m.categories || []).map(function(c) { return `<span class="movie-cat-tag">${c}</span>`; }).join('');
                 let imgSrc = (isAdult && !isVerified) ? 'https://via.placeholder.com/300x169/1e293b/ef4444?text=18%2B+🔒' : `/api/image/${m.photo_id}`;
                 let lockOverlay = (isAdult && !isVerified) ? `<div class="adult-lock-overlay"><i class="fa-solid fa-lock"></i></div>` : '';
-                let clickAction = (isAdult && !isVerified) ? `onclick="verify18(null)"` : `onclick="openDetail(${index})"`;
+                // 🎬 সোর্স পাস (home/search/fav) — সিরিজ খুললে কোন ক্রমে দেখাবে সেটার ডিফল্ট ঠিক করে (হোম = সর্বশেষ এপিসোড আগে)
+                let clickAction = (isAdult && !isVerified) ? `onclick="verify18(null)"` : `onclick="openDetail(${index}${srcName ? ", '" + srcName + "'" : ''})"`;
 
                 // Admin View Count Badge
                 let adminViewBadge = '';
@@ -2852,35 +3137,114 @@ async def web_ui(request: Request):
                 } catch (err) {}
             }, true);
 
-            // ✅ FIXED openDetail to handle Single File and Multi File
-            function openDetail(index) { 
-                let m = currentViewMovies[index]; 
-                if(!m) return; 
-                currentDetailId = (m.files && m.files[0] && m.files[0].id) ? m.files[0].id : (m._id || '');
-                document.getElementById('detailImg').src = `/api/image/${m.photo_id}`; 
-                // Fix for "undefined" title
-                document.getElementById('detailTitle').innerText = m.title || 'Unknown Movie'; 
-                // ⚠️ এই বটে সাল নেই (মালিকের নির্দেশ) — সাল সেট থাকলেই শুধু দেখাবে, নাহলে খালি
-                document.getElementById('detailMeta').innerHTML = m.year ? `<span>${m.year}</span>` : ''; 
-                document.getElementById('detailCats').innerHTML = (m.categories || []).map(function(c) { return `<span class="movie-cat-tag">${c}</span>`; }).join(' '); 
-                
-                let isAdult = m.categories && m.categories.includes("Adult Content");
-                let btnsHtml = "";
+            /* ═══ 🎬 সিরিজ পেজিনেশন + ⇅ ক্রম-টগল (Movie Box-এর সেম ফিচার — ডিটেইলস মোডালের ভিতরে) ═══
+               প্রতি পেজে কতগুলো এপিসোড = অ্যাডমিনের সেট করা series_per_page (প্যানেল / /setseriespage)।
+               order 'new' = সর্বশেষ এপিসোড আগে (হোম ফিড থেকে খুললে — শর্টকাট), 'old' = EP 1 থেকে
+               (সার্চ/ট্রেন্ডিং/ফেভারিট/ডিপ-লিংক থেকে খুললে)। ⇅ বাটনে ইউজার যেকোনো সময় সুইচ করতে পারে। */
+            let seriesState = { files: [], page: 1, perPage: 10, isAdult: false, label: '', order: 'old', tag: '', key: '', src: '' };
+            let activeDetailSrc = '';
 
-                // Check if it is a multi-file structure (files array exists)
+            // এপিসোড নামের ধরন ধরা: সব কোয়ালিটি "EP ..." হলে চিপে "EP 1-10" লেখা হবে, "Part ..." হলে "Part 1-10", নাহলে শুধু "1-10"
+            function detectSeriesLabel(files) {
+                try {
+                    if (files.length && files.every(function(f) { return /^ep\\b/i.test((f.quality || '').trim()); })) return 'EP';
+                    if (files.length && files.every(function(f) { return /^part\\b/i.test((f.quality || '').trim()); })) return 'Part';
+                } catch(e) {}
+                return '';
+            }
+
+            // ⇅ ক্রম উল্টানো — লেখা ইংরেজিতেই: Latest / Oldest (বাংলা নয় — মালিকের নির্দেশ)
+            function toggleSeriesOrder() {
+                seriesState.order = (seriesState.order === 'new') ? 'old' : 'new';
+                renderSeriesPage(1);
+            }
+
+            function renderSeriesPage(page) {
+                const st = seriesState, perPage = Math.max(1, st.perPage || 10);
+                const total = st.files.length;
+                const totalPages = Math.max(1, Math.ceil(total / perPage));
+                if (page < 1) page = 1;
+                if (page > totalPages) page = totalPages;
+                st.page = page;
+                const desc = (st.order === 'new');
+                // 🎯 এই পেজের এপিসোডগুলো: 'old' = EP 1 থেকে ধাপে ধাপে, 'new' = সর্বশেষ (যেমন EP 40) আগে, তারপর 39, 38...
+                let pageFiles, lo, hi;
+                if (desc) {
+                    hi = total - (page - 1) * perPage; lo = Math.max(1, hi - perPage + 1);
+                    pageFiles = st.files.slice(Math.max(0, total - page * perPage), total - (page - 1) * perPage).slice().reverse();
+                } else {
+                    lo = (page - 1) * perPage + 1; hi = Math.min(page * perPage, total);
+                    pageFiles = st.files.slice(lo - 1, hi);
+                }
+                // 🏷️ NEW/END ব্যাজ সর্বশেষ এপিসোডের বাটনে বসবে — ক্রম উল্টালেও ব্যাজ এপিসোড ফলো করে (রেফারেন্সের মতো)
+                const newEpId = total ? st.files[total - 1].id : null;
+                let btnsHtml = pageFiles.map(function(f, i) {
+                    let isFree = f.is_unlocked || isUserVip;
+                    let fq = (f.quality && f.quality !== 'Main') ? f.quality : 'HD';
+                    let tagBadge = (st.tag && f.id === newEpId) ? `<span class="ep-tag-badge ${st.tag === 'NEW' ? 'tag-new' : 'tag-end'}">${st.tag}</span>` : '';
+                    return `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" style="animation-delay:${(i * 0.05).toFixed(2)}s" onclick="handleFileClick('${f.id}', ${isFree ? 'true' : 'false'}, ${st.isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${fq}</span>${tagBadge}<i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
+                }).join('');
+                // ১টার বেশি পেজ হলে উপরে পেজ-চিপস + ‹ › তীর + ⇅ ক্রম-টগল বসবে; ১ পেজ হলে বাটনগুলোই শুধু (আগের মতো)
+                if (totalPages > 1) {
+                    let chips = '';
+                    for (let p = 1; p <= totalPages; p++) {
+                        let s, e, range;
+                        if (desc) { e = total - (p - 1) * perPage; s = Math.max(1, e - perPage + 1); range = e + '-' + s; }  // নতুন আগে: "EP 47-38" — যেটা আগে দেখায় সেটা আগে
+                        else { s = (p - 1) * perPage + 1; e = Math.min(p * perPage, total); range = s + '-' + e; }
+                        chips += `<button class="ep-page-chip ${p === page ? 'active' : ''}" onclick="renderSeriesPage(${p})">${st.label ? st.label + ' ' : ''}${range}</button>`;
+                    }
+                    const orderTxt = desc ? 'Latest' : 'Oldest';  // ইংরেজি লেখা — এই UI-তে কোনো বাংলা নেই (মালিকের নির্দেশ)
+                    const orderIcon = desc ? 'arrow-down-short-wide' : 'arrow-up-short-wide';
+                    btnsHtml = `<div class="ep-pagination">
+                            <button class="ep-nav-btn" ${page <= 1 ? 'disabled' : ''} onclick="renderSeriesPage(${page - 1})" aria-label="Previous page"><i class="fa-solid fa-chevron-left"></i></button>
+                            <div class="ep-chip-row">${chips}</div>
+                            <button class="ep-nav-btn" ${page >= totalPages ? 'disabled' : ''} onclick="renderSeriesPage(${page + 1})" aria-label="Next page"><i class="fa-solid fa-chevron-right"></i></button>
+                            <button class="ep-order-btn" onclick="toggleSeriesOrder()" title="Toggle episode order"><i class="fa-solid ${orderIcon}"></i> ${orderTxt}</button>
+                        </div>
+                        <div class="ep-page-indicator"><i class="fa-regular fa-file-lines"></i> Page ${page}/${totalPages} &nbsp;•&nbsp; <i class="fa-solid fa-clapperboard"></i> ${total} ${st.label === 'Part' ? 'Parts' : 'Episodes'}</div>` + btnsHtml;
+                }
+                document.getElementById('fileButtonsContainer').innerHTML = btnsHtml;
+                // অ্যাক্টিভ চিপটা চিপ-রো-তে মাঝখানে এনে দেখানো (বড় সিরিজে সুবিধা)
+                const chipRow = document.querySelector('.ep-chip-row');
+                const activeChip = document.querySelector('.ep-page-chip.active');
+                if (chipRow && activeChip) { chipRow.scrollLeft = activeChip.offsetLeft - (chipRow.clientWidth - activeChip.offsetWidth) / 2; }
+            }
+
+            // ✅ openDetail — Single File ও Multi File (সিরিজ) দুই-ই: সিরিজ হলে এপিসোড পেজে পেজে (পেজিনেশন) +
+            // ⇅ Latest/Oldest টগল + 🏷️ NEW/END ব্যাজ সর্বশেষ এপিসোডের বাটনে (Movie Box-এর সেম সিস্টেম)
+            function openDetail(index, srcName) {
+                let m = currentViewMovies[index];
+                if(!m) return;
+                currentDetailId = (m.files && m.files[0] && m.files[0].id) ? m.files[0].id : (m._id || '');
+                activeDetailSrc = srcName || '';  // 🎬 সিরিজ ক্রমের ডিফল্ট ঠিক করে (হোম = সর্বশেষ আগে, বাকি সব = EP 1 থেকে)
+                document.getElementById('detailImg').src = `/api/image/${m.photo_id}`;
+                // Fix for "undefined" title
+                document.getElementById('detailTitle').innerText = m.title || 'Unknown Movie';
+                // ⚠️ এই বটে সাল নেই (মালিকের নির্দেশ) — সাল সেট থাকলেই শুধু দেখাবে, নাহলে খালি
+                document.getElementById('detailMeta').innerHTML = m.year ? `<span>${m.year}</span>` : '';
+                document.getElementById('detailCats').innerHTML = (m.categories || []).map(function(c) { return `<span class="movie-cat-tag">${c}</span>`; }).join(' ');
+
+                let isAdult = m.categories && m.categories.includes("Adult Content");
+
+                // মাল্টি-ফাইল (সিরিজ) → পেজিনেশন সিস্টেম; সিঙ্গেল ফাইল → আগের মতোই ১ বাটন
                 if (m.files && Array.isArray(m.files) && m.files.length > 0) {
-                    btnsHtml = m.files.map(function(f) { 
-                        let isFree = f.is_unlocked || isUserVip; 
-                        return `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" onclick="handleFileClick('${f.id}', ${isFree ? 'true' : 'false'}, ${isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${f.quality}</span></button>`; 
-                    }).join('');
+                    seriesState.files = m.files;
+                    seriesState.perPage = adSettings.series_per_page || 10;
+                    seriesState.isAdult = !!isAdult;
+                    seriesState.label = detectSeriesLabel(m.files);
+                    seriesState.tag = m.tag || '';
+                    // একই মুভি + একই সোর্সে আবার রেন্ডার হলে ইউজারের বেছে নেওয়া ক্রম থাকে;
+                    // নতুন মুভি বা সোর্স বদলালে (হোম ↔ সার্চ ইত্যাদি) সোর্স অনুযায়ী ডিফল্ট ক্রমে ফিরে যায়
+                    if (seriesState.key !== (m.title || '') || seriesState.src !== activeDetailSrc) { seriesState.key = (m.title || ''); seriesState.src = activeDetailSrc; seriesState.order = (activeDetailSrc === 'home') ? 'new' : 'old'; }
+                    renderSeriesPage(1);
                 } else {
                     // Handle Single File (The current bot structure)
-                    let isFree = isUserVip; 
-                    btnsHtml = `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" onclick="handleFileClick('${m._id}', ${isFree ? 'true' : 'false'}, ${isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${m.quality || 'Full Movie'}</span></button>`;
+                    let isFree = isUserVip;
+                    document.getElementById('fileButtonsContainer').innerHTML = `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" onclick="handleFileClick('${m._id}', ${isFree ? 'true' : 'false'}, ${isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${m.quality || 'Full Movie'}</span><i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
                 }
-                
-                document.getElementById('fileButtonsContainer').innerHTML = btnsHtml;
+
                 loadPoll(m);  // 🗳️ রেটিং পোল লোড (Movie Box-এর সেম সিস্টেম)
+                loadLikes(m);  // ❤️ লাইক লোড (Movie Box-এর সেম সিস্টেম)
                 // 🧠 CPM: মোডাল খোলার মুহূর্তেই ব্যানার মাউন্ট — ইউজার দেখার মতো ব্যানারই ইম্প্রেশন খাবে
                 mountBannerSlot('bannerDetail'); mountBannerSlot('bannerDetailBottom');
                 document.getElementById('detailModal').style.display = 'flex';
@@ -2979,6 +3343,53 @@ async def web_ui(request: Request):
                         let cnt = document.getElementById('pollCount_' + option);
                         if (cnt) { cnt.classList.add('pop'); setTimeout(function() { cnt.classList.remove('pop'); }, 460); }
                     } else { tg.showAlert('⚠️ ভোট দেওয়া যায়নি! আবার চেষ্টা করুন।'); }
+                } catch(e) {}
+            }
+
+            /* ❤️ লাইক সিস্টেম (Movie Box-এর সেম সিস্টেম): হার্ট পপ + ছোট হার্টগুলো উপরে উড়ে যাওয়া;
+               আবার চাপলে লাইক উঠে যায়, ভুয়া uid initData-ভেরিফাই দিয়ে সার্ভারেই আটকানো */
+            function heartBurst(btn) {
+                if (!btn) return;
+                let r = btn.getBoundingClientRect();
+                let colors = ['#ef4444','#f43f5e','#ec4899','#fb7185'];
+                for (let i = 0; i < 7; i++) {
+                    let h = document.createElement('span');
+                    h.className = 'burst-heart';
+                    h.innerHTML = '<i class="fa-solid fa-heart"></i>';
+                    h.style.left = (r.left + r.width/2 - 8) + 'px';
+                    h.style.top = (r.top + r.height/2 - 8) + 'px';
+                    h.style.setProperty('--tx', (Math.random()*140-70) + 'px');
+                    h.style.setProperty('--ty', (-55 - Math.random()*95) + 'px');
+                    h.style.fontSize = (10 + Math.random()*9) + 'px';
+                    h.style.color = colors[i % colors.length];
+                    document.body.appendChild(h);
+                    (function(el){ setTimeout(function(){ el.remove(); }, 900); })(h);
+                }
+            }
+            function fmtLikeCount(n) { n = n || 0; if (n >= 1000) return (n/1000).toFixed(1) + 'K'; return String(n); }
+            function setLikeUI(liked, count) {
+                let b = document.getElementById('likeBtn');
+                if (!b) return;
+                b.classList.toggle('liked', !!liked);
+                b.innerHTML = `<i class="fa-${liked ? 'solid' : 'regular'} fa-heart"></i> ${liked ? 'Liked' : 'Like'} · ${fmtLikeCount(count)}`;
+            }
+            async function loadLikes(m) {
+                if (!currentDetailId) return;
+                try { const res = await fetch('/api/web/like/' + currentDetailId + '?uid=' + (uid || 0)); const d = await res.json(); if (d && d.ok) setLikeUI(d.liked, d.likes); } catch(e) {}
+            }
+            async function toggleLike() {
+                if (!currentDetailId) return;
+                if (!uid) { tg.showAlert('বট থেকে অ্যাপ খুলে লাইক দিতে পারবেন!'); return; }
+                try {
+                    const res = await fetch('/api/web/like/toggle', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: currentDetailId, initData: INIT_DATA})});
+                    const d = await res.json();
+                    if (d.ok) {
+                        setLikeUI(d.liked, d.likes);
+                        let b = document.getElementById('likeBtn');
+                        b.classList.remove('like-pop'); void b.offsetWidth; b.classList.add('like-pop');
+                        if (d.liked) heartBurst(b);
+                        if (tg.HapticFeedback && tg.HapticFeedback.impactOccurred) { try { tg.HapticFeedback.impactOccurred('light'); } catch(e) {} }
+                    }
                 } catch(e) {}
             }
 
@@ -3381,7 +3792,7 @@ async def web_ui(request: Request):
                     resetAdModal(); try { document.getElementById('adModal').style.display = 'flex'; } catch(e2) {}
                 }
             }
-            async function loadFavorites() { const list = document.getElementById('movieListFav'); list.innerHTML = '<div class="skeleton"></div>'; try { const res = await fetch('/api/favs/' + uid); const data = await res.json(); userFavs = data.map(function(m) { return m._id; }); currentViewMovies = data; list.innerHTML = data.length > 0 ? data.map(function(m, index) { return createMovieCard(m, index); }).join('') : '<p style="text-align:center; color:#64748b; padding:30px;">কোনো ফেভারিট নেই!</p>'; } catch(e) {} }
+            async function loadFavorites() { const list = document.getElementById('movieListFav'); list.innerHTML = '<div class="skeleton"></div>'; try { const res = await fetch('/api/favs/' + uid); const data = await res.json(); userFavs = data.map(function(m) { return m._id; }); currentViewMovies = data; list.innerHTML = data.length > 0 ? data.map(function(m, index) { return createMovieCard(m, index, 'fav'); }).join('') : '<p style="text-align:center; color:#64748b; padding:30px;">কোনো ফেভারিট নেই!</p>'; } catch(e) {} }
             async function toggleFav(title, btnEl) { try { const res = await fetch('/api/fav/toggle', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({uid: uid, title: title, initData: INIT_DATA})}); const data = await res.json(); if(data.isFav) { btnEl.classList.add('active'); userFavs.push(title); } else { btnEl.classList.remove('active'); userFavs = userFavs.filter(function(t) { return t !== title; }); } } catch(e) {} }
             async function loadSurprise() { try { const res = await fetch('/api/random'); const data = await res.json(); if(data.movie) { currentViewMovies = [data.movie]; openDetail(0); } else { tg.showAlert("⚠️ ডাটাবেসে কোনো মুভি নেই!"); } } catch(e) {} }
             document.getElementById('searchInput').addEventListener('focus', function() { document.querySelector('.nav-item:nth-child(2)').click(); setTimeout(function() { document.getElementById('searchInputMain').focus(); }, 100); });
@@ -3416,6 +3827,8 @@ async def web_ui(request: Request):
             if(successOfferBtn && !(ADULT_DIRECT_LINKS && ADULT_DIRECT_LINKS.length)) successOfferBtn.style.display = 'none';
             renderSponsorBtns();
             fetchUserInfo(); loadHomeMovies(1); loadFavorites(); loadTrending();
+            // 🎬 সিরিজ পেজিনেশন + গেট সেটিংস (অ্যাডমিন প্যানেল/কমান্ড থেকে সেট করলেই সব ইউজারের কাছে চলে আসে)
+            (async function() { try { const res = await fetch('/api/settings/public'); const s = await res.json(); if (s && s.ok) { adSettings.series_per_page = Math.max(1, s.series_per_page || 10); if (s.ad_wait) adSettings.ad_wait = s.ad_wait; if (s.ad_count) adSettings.ad_count = s.ad_count; } } catch(e) {} })();
             recoverPendingGate();  // 🔧 রিলোড-রিকভারি: চলমান গেট থাকলে অটো-ভেরিফাই করে ফাইল ডেলিভারি
             recoverWatchGate();    // 🔧 রিলোড-রিকভারি: চলমান Watch-গেট থাকলে অটো-ভেরিফাই করে মুভির পেজ
             // শেয়ার ডিপ-লিংক সাপোর্ট: ?startapp=<movieId> দিয়ে অ্যাপ খুললে সরাসরি ওই মুভির ডাউনলোড পেজ
@@ -3495,11 +3908,12 @@ async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home
     movies = await db.movies.aggregate(pipeline).to_list(limit)
     for m in movies:
         m["is_adult"] = "Adult Content" in m.get("categories", [])
+        m["files"] = sort_series_files(m["files"])  # 🎬 এপিসোড ন্যাচারাল সর্ট (EP 1,2,...10) — শুধু দেখানোর ক্রম
         # নিচের লাইনে movie_id কনভার্সন করা হয়েছে, এটি ঠিক আছে কিন্তু চেক করে দেখুন
         for f in m["files"]: 
             # ফাইল আনলক চেক
             f["is_unlocked"] = f["id"] in unlocked_ids
-            
+    await attach_series_tags(movies)  # 🏷️ NEW/END ট্যাগ রেসপন্সেই এমবেড (অতিরিক্ত রিকোয়েস্ট নেই — ব্যান্ডউইথ-জিরো অক্ষত)
     return {"movies": movies, "total_pages": total_pages}
 
 @app.get("/api/random")
@@ -3532,7 +3946,9 @@ async def get_movie_by_id(movie_id: str, uid: int = 0):
     for p in parts:
         pid = str(p["_id"])
         files.append({"id": pid, "quality": p.get("quality", "Main"), "is_unlocked": pid in unlocked_ids})
+    files = sort_series_files(files)  # 🎬 এপিসোড ন্যাচারাল সর্ট (ডিপ-লিংকেও ঠিক ক্রম)
     movie_out = {"_id": str(mv["_id"]), "title": mv.get("title"), "photo_id": mv.get("photo_id"), "year": mv.get("year"), "categories": mv.get("categories", []), "files": files, "is_adult": "Adult Content" in mv.get("categories", [])}
+    await attach_series_tags([movie_out])  # 🏷️ NEW/END ট্যাগ এমবেড
     if not files:
         movie_out["quality"] = mv.get("quality", "Full Movie")
     return {"ok": True, "movie": movie_out}
@@ -3806,7 +4222,11 @@ async def get_favs(uid: int):
     if not fav_titles: return []
     pipeline = [{"$match": {"title": {"$in": fav_titles}}}, {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"}, "year": {"$first": "$year"}, "categories": {"$first": "$categories"}, "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}}]
     movies = await db.movies.aggregate(pipeline).to_list(len(fav_titles))
-    for m in movies: m["is_adult"] = "Adult Content" in m.get("categories", [])
+    for m in movies:
+        m["is_adult"] = "Adult Content" in m.get("categories", [])
+        m["files"] = sort_series_files(m["files"])  # 🎬 এপিসোড ন্যাচারাল সর্ট (ফেভারিটেও ঠিক ক্রম)
+        m["title"] = m["_id"]
+    await attach_series_tags(movies)  # 🏷️ NEW/END ট্যাগ এমবেড
     return movies
 
 class FavModel(BaseModel):
