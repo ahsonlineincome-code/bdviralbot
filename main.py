@@ -34,6 +34,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.storage.base import StorageKey
 from aiogram.exceptions import TelegramRetryAfter, TelegramAPIError, TelegramForbiddenError
 
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -119,9 +120,8 @@ async def _sess_delete(uid: int):
 _STEP_NAMES = {
     "waiting_for_photo": "পোস্টার",
     "waiting_for_title": "মুভির নাম",
-    "waiting_for_quality": "কোয়ালিটি/এপিসোড",
-    "waiting_for_more_file": "পরবর্তী ফাইল",
-    "waiting_for_more_quality": "কোয়ালিটি/এপিসোড",
+    "waiting_for_part": "পার্ট-নম্বর",
+    "waiting_for_more_file": "আরও ফাইল (অটো-পার্ট)",
     "waiting_for_action": "অ্যাকশন-বাটন",
 }
 
@@ -158,8 +158,7 @@ async def _try_resume_flow(m: types.Message, state: FSMContext) -> bool:
         return True
     _text_handlers = {
         "waiting_for_title": receive_movie_title,
-        "waiting_for_quality": receive_movie_quality,
-        "waiting_for_more_quality": receive_more_quality,
+        "waiting_for_part": receive_part_number,
     }
     h = _text_handlers.get(step)
     if h and q:
@@ -220,9 +219,8 @@ class AdminStates(StatesGroup):
     waiting_for_reply = State()
     waiting_for_photo = State()
     waiting_for_title = State()
-    waiting_for_quality = State() 
-    waiting_for_more_file = State()      # 🆕 মাল্টি-কোয়ালিটি লুপ: পরবর্তী ফাইল (Movie Box-এর সেম সিস্টেম)
-    waiting_for_more_quality = State()   # 🆕 মাল্টি-কোয়ালিটি লুপ: নতুন ফাইলের কোয়ালিটি/এপিসোড
+    waiting_for_part = State()           # 🆕 পার্ট-নম্বর: প্রথম ভিডিওটা কোন পার্ট (Movie Box-এর সেম স্টাইল)
+    waiting_for_more_file = State()      # 🆕 আনলিমিটেড অটো-পার্ট কালেক্ট: বাকি ভিডিওগুলো নিজে নিজে Part N+1, N+2…
     waiting_for_action = State()         # 🆕 অ্যাকশন-বাটন (Log/Broadcast/Add File) অপেক্ষা
     waiting_for_upc_photo = State()
     waiting_for_upc_title = State()
@@ -1299,15 +1297,17 @@ async def admin_resume_router(m: types.Message, state: FSMContext):
     await _try_resume_flow(m, state)
 
 # ==========================================
-# 7.5 🆕 মাল্টি-কোয়ালিটি মুভি আপলোড (Movie Box-এর সেম সিস্টেম — মালিকের নির্দেশ)
-#   ফাইল#1 → পোস্টার → টাইটেল → কোয়ালিটি → "আরও কোয়ালিটি/এপিসোড যোগ করুন / পরবর্তী" বাটন →
-#   "আরও" চাপলে: পরবর্তী ফাইল শেয়ার → তার কোয়ালিটি লিখুন → আবার সেই বাটন (লুপ);
-#   "পরবর্তী" চাপলে: সরাসরি অ্যাকশন-মেনু (Log Only / Broadcast & Log / Add File Only)।
-#   ⚠️ এই বটে সাল বা ক্যাটাগরি ধাপ নেই (মালিকের নির্দেশ: ভাইরাল বক্সে কোনো সাল আসবে না)।
+# 7.5 🆕 অটো-পার্ট মুভি আপলোড (Movie Box-এর কালেক্ট-সিস্টেম কপি — মালিকের নতুন নির্দেশ)
+#   ভিডিও#1 → পোস্টার → টাইটেল → "এই ভিডিওটা কোন পার্ট?" (যেমন: 1 বা Part 1) →
+#   তারপর বাকি ভিডিওগুলো একসাথে ছুড়ে দিলে বট নিজে নিজে Part 2, Part 3, Part 4… হিসেবে
+#   আনলিমিটেড ফাইল জমা রাখে (প্রতি ব্যাচ শেষে একটাই সামারি — "আমি এ পর্যন্ত Nটি ফাইল পেয়েছি")।
+#   ⚠️ এই বটে সাল / ক্যাটাগরি / কোয়ালিটি ধাপ নেই (সবগুলোতে অ্যাডাল্ট কনটেন্ট — পার্ট-নম্বরই লেবেল);
+#   ওয়েব অ্যাপে ডাউনলোড-বাটন দেখাবে "Download Part 1", "Download Part 2"…
+#   "পরবর্তীতে যান" চাপলে: সরাসরি অ্যাকশন-মেনু (Log Only / Broadcast & Log / Add File Only)।
 #   সব ফাইল একই টাইটেলে আলাদা আলাদা ডক হিসেবে জমে — ওয়েব অ্যাপ টাইটেল-গ্রুপ করে
-#   সব কোয়ালিটির ডাউনলোড বাটন একসাথে দেখায় (আগে থেকেই সাপোর্টেড)।
-# ⚠️ receive_more_file অবশ্যই receive_movie_file-এর আগে রেজিস্টার হতে হবে —
-#   নাহলে লুপের নতুন ফাইল "অন্য প্রসেসে আটকে আছেন" ওয়ার্নিং খেয়ে যাবে।
+#   সব পার্টের ডাউনলোড বাটন একসাথে দেখায় (আগে থেকেই সাপোর্টেড)।
+# ⚠️ receive_more_file_auto অবশ্যই receive_movie_file-এর আগে রেজিস্টার হতে হবে —
+#   নাহলে কালেক্ট-লুপের নতুন ফাইল "অন্য প্রসেসে আটকে আছেন" ওয়ার্নিং খেয়ে যাবে।
 # ==========================================
 async def safe_edit(c: types.CallbackQuery, text: str, reply_markup=None, alert: str = "✅ হয়ে গেছে!"):
     """🛡️ বুলেট-প্রুফ বাটন-এডিট (Movie Box-এর সেম ফিক্স): edit ব্যর্থ হলে (পুরনো মেসেজ/নেটওয়ার্ক-ঝামেলা)
@@ -1322,10 +1322,12 @@ async def safe_edit(c: types.CallbackQuery, text: str, reply_markup=None, alert:
     except Exception: pass
 
 def _post_quals(data):
-    """🆕 আপলোডের সব ফাইলের কোয়ালিটি/এপিসোড লিস্ট (পুরনো এক-ফাইল ডেটার সাথেও সামঞ্জস্য)"""
+    """🆕 আপলোডের সব ফাইলের কোয়ালিটি/পার্ট লিস্ট (পুরনো এক-ফাইল ডেটার সাথেও সামঞ্জস্য)"""
     files = data.get("files") or []
     quals = [f.get("quality") for f in files if f.get("quality")]
     if not quals and data.get("quality"): quals = [data["quality"]]
+    # 🆕 ছোট→বড় ক্রমে দেখানো (Part 1 → Part 2 → Part 10) — লগ/ব্রডকাস্ট/কনফার্মেশন সব জায়গায়
+    quals = [str(d.get("quality")) for d in _sorted_upload_files([{"quality": q} for q in quals])]
     return quals or ["HD"]
 
 # 🎬 এপিসোড ন্যাচারাল সর্ট (Movie Box-এর সেম সিস্টেম): আগে "EP 10" টেক্সট-সর্টে "EP 2"-এর আগে
@@ -1364,45 +1366,132 @@ def _is_series_quals(quals):
     """কোয়ালিটি টোকেনগুলো পর্ব-ধাঁচের (EP/AP) কিনা — হলে ক্যাপশনে 'Episodes', নাহলে 'Quality'"""
     return any(re.search(r"(?i)(?:\bep|\bap|episode)", t or "") for t in (quals or []))
 
+def _is_part_quals(quals):
+    """🆕 কোয়ালিটি টোকেনগুলো পার্ট-ধাঁচের (Part 1, Part 2…) কিনা — হলে ক্যাপশনে 'Parts' লেবেল"""
+    qs = [t for t in (quals or []) if str(t).strip()]
+    return bool(qs) and all(re.search(r"(?i)\bpart\s*\d+", t or "") for t in qs)
+
+# ==========================================
+# 🆕 ফাইল-কালেক্ট সিস্টেম (Movie Box-এর হুবহু সেম সিস্টেম — মালিকের নির্দেশ):
+#   ১) প্রতিটা ফাইলের পরে আর কোনো প্রম্পট যায় না — ব্যাচ (একসাথে আসা ফাইলগুলো) শেষ হলে
+#      ৬ সেকেন্ড শান্তির পর ফাইলগুলোর নিচে একটাই সামারি-মেসেজ যায় ("আমি এ পর্যন্ত Nটি
+#      ফাইল পেয়েছি — আরও শেয়ার করুন নাহলে পরবর্তীতে যান") — বাটনও এই এক মেসেজেই।
+#   ২) ছোট→বড় অটো-সর্ট: Part 1 → Part 2 → Part 10 — উল্টা-পাল্টা শেয়ার করলেও বট নিজে
+#      পার্ট-নম্বর ধরে ক্রমে সাজিয়ে নেয় (DB-তেও সাজানো ক্রমেই জমে)।
+#   ৩) আনলিমিটেড: একসাথে ৯-১০টা বা যত খুশি ফাইল অ্যালবামে ছুড়ে দিলেও ঠিকঠাক নেয় —
+#      asyncio.Lock দিয়ে কনকারেন্ট আপডেটের রেস আটকানো (aiogram প্রতিটা আপডেট আলাদা টাস্কে চালায়)।
+#   ৪) প্রতিটা নতুন ফাইলের পার্ট-নম্বর অটো: শেষ পার্টের পরেরটা (Part 1 → Part 2 → Part 3…)।
+# ==========================================
+_collect_locks = {}  # (chat_id, user_id) -> asyncio.Lock — একই অ্যাডমিনের অ্যালবাম-আপডেটগুলো সিরিয়াল করতে
+
+def _part_num_of(tok):
+    """'Part 5' / 'পার্ট 5' / '5' থেকে পার্ট-নম্বর (int), না পেলে None।"""
+    mm = re.search(r"(\d+)", str(tok or ""))
+    try: return int(mm.group(1)) if mm else None
+    except Exception: return None
+
+def _sorted_upload_files(files):
+    """🆕 ছোট→বড় ক্রমে সাজানো: Part 1 → Part 2 → Part 10; নম্বর-ছাড়া লেবেল (HD ইত্যাদি)
+    সবার শেষে, ঢোকার ক্রমেই। শুধু দেখার ক্রম নয় — state-এর files-লিস্টই সাজানো রাখা হয়,
+    তাই DB-ইনসার্ট ও সব লিস্টে ক্রম ঠিক থাকে।"""
+    def _key(f):
+        s = str(f.get("quality") or "")
+        nums = re.findall(r"\d+", s)
+        return (0, int(nums[0]), s) if nums else (1, 0, s)
+    try: return sorted(list(files or []), key=_key)
+    except Exception: return list(files or [])
+
+def _collect_key(m: types.Message):
+    return (m.chat.id, m.from_user.id)
+
+def _collect_lock(key):
+    if key not in _collect_locks: _collect_locks[key] = asyncio.Lock()
+    return _collect_locks[key]
+
+def _collect_text(files):
+    """🆕 ব্যাচ-শেষের সামারি — ফাইলগুলোর নিচে নতুন মেসেজ হিসেবে যায় (মালিকের নির্দেশ:
+    "আমি এ পর্যন্ত Nটি ফাইল পেয়েছি — আরো শেয়ার করতে চাইলে করুন, নাহলে পরবর্তীতে ক্লিক করুন")।"""
+    files = _sorted_upload_files(files)
+    labels_list = [str(f.get("quality") or "?") for f in files]
+    # খুব বড় লিস্টে টেলিগ্রাম-লিমিট ঠেকাতে প্রথম ২০টা দেখানো হয়, বাকিটা কাউন্টসহ
+    if len(labels_list) > 20:
+        labels_list = labels_list[:20] + [f"… (+{len(labels_list) - 20}টি আরও)"]
+    t = (f"📥 <b>আমি এ পর্যন্ত মোট {len(files)}টি ফাইল পেয়েছি</b> ✅\n"
+         f"📋 ক্রম (ছোট→বড়): <b>{' • '.join(labels_list)}</b>\n\n"
+         "🤔 <b>আপনি কি আরও ফাইল শেয়ার করতে চান?</b> চাইলে একসাথে যত খুশি পাঠাতে পারেন —\n"
+         "প্রতিটা ফাইল আমি নিজে নিজে পরের পার্ট হিসেবে জমা রাখব (Part "
+         f"{len(files) + 1}, {len(files) + 2}, {len(files) + 3}…)\n"
+         "আর সব ফাইল শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে ক্লিক করুন 👇")
+    return t
+
+def _collect_kb():
+    """কালেক্ট-প্রম্পটের কিবোর্ড: '➡️ পরবর্তীতে যান' — সব ফাইল দেওয়া শেষ হলে এটাই অ্যাকশন-মেনুতে নেয়।"""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="➡️ পরবর্তীতে যান", callback_data="more_files_done")
+    builder.adjust(1)
+    return builder.as_markup()
+
+# 🆕 ব্যাচ-ডিবাউন্স: একসাথে (অ্যালবাম/ড্র্যাগ-ড্রপ) আসা ফাইলগুলোর শেষটার পর এই সেকেন্ড
+# কোনো নতুন ফাইল না এলে ঠিক একটাই সামারি-মেসেজ যায় — এবং সেটা যায় ফাইলগুলোর
+# নিচে (নতুন মেসেজ), উপরের পুরনো মেসেজ এডিট হয় না (মালিকের নির্দেশ)।
+_UPLOAD_BATCH_QUIET_SEC = 6
+_batch_timers = {}  # (chat_id, user_id) -> asyncio.Task
+
+def _cancel_batch_timer(key):
+    t = _batch_timers.pop(key, None)
+    if t: t.cancel()
+
+def _schedule_batch_summary(chat_id, user_id, expect_count):
+    _cancel_batch_timer((chat_id, user_id))
+    _batch_timers[(chat_id, user_id)] = asyncio.create_task(
+        _batch_summary_task(chat_id, user_id, expect_count))
+
+async def _batch_summary_task(chat_id, user_id, expect_count):
+    try:
+        await asyncio.sleep(_UPLOAD_BATCH_QUIET_SEC)
+    except asyncio.CancelledError:
+        return
+    async with _collect_lock((chat_id, user_id)):
+        _batch_timers.pop((chat_id, user_id), None)
+        # বট-রিস্টার্ট-সেফ: FSM-কনটেক্সট স্টোরেজ থেকেই নতুন করে বানানো হয়
+        ctx = FSMContext(storage=dp.storage, key=StorageKey(chat_id=chat_id, user_id=user_id, bot_id=bot.id))
+        st = await ctx.get_state()
+        if st not in ("AdminStates:waiting_for_more_file",):
+            return  # সেশন শেষ/বাতিল — আর কিছু করার নেই
+        data = await ctx.get_data()
+        files = data.get("files") or []
+        if not files or len(files) != expect_count:
+            return  # মাঝে আরও ফাইল এসেছে — নতুন টাইমারই সামারি দেবে
+        if any(not f.get("quality") for f in files):
+            return  # পার্ট-নম্বর পেন্ডিং — আগে সেটা শেষ হোক
+        files = _sorted_upload_files(files)
+        await ctx.update_data(files=files, next_part=_part_num_of(files[-1].get("quality")) + 1 if _part_num_of(files[-1].get("quality")) else data.get("next_part") or (len(files) + 1))
+        # 🆕 সামারি ফাইলগুলোর নিচে নতুন মেসেজ হিসেবে যায় — 'পরবর্তীতে যান' বাটন এই এক মেসেজেই
+        await bot.send_message(chat_id, _collect_text(files), reply_markup=_collect_kb(), parse_mode="HTML")
+
+# 🆕 অটো-পার্ট ফাইল-লুপ: প্রথম পার্ট-নম্বর দেওয়ার পর যত ফাইল শেয়ার করা হোক না কেন —
+# প্রতিটা নিজে নিজে পরের পার্ট হিসেবে জমে (Part 2, Part 3, Part 4… আনলিমিটেড)।
+# প্রতিটা ফাইলের পরে কোনো মেসেজ যায় না — ব্যাচ শেষ হলে (৬ সেকেন্ড শান্তি) একটাই সামারি যায়।
 @dp.message(AdminStates.waiting_for_more_file, F.content_type.in_({'video', 'document'}))
-async def receive_more_file(m: types.Message, state: FSMContext):
-    fid = m.video.file_id if m.video else m.document.file_id
-    ftype = "video" if m.video else "document"
-    data = await state.get_data()
-    files = data.get("files") or []
-    files.append({"file_id": fid, "file_type": ftype, "quality": None})
-    await state.update_data(files=files, file_id=fid, file_type=ftype)
-    await state.set_state(AdminStates.waiting_for_more_quality)
-    await _sess_save(m.from_user.id, "waiting_for_more_quality", await state.get_data())
-    await m.answer(f"✅ ফাইল পেয়েছি — এখন মোট <b>{len(files)}টি</b> ফাইল। এবার এই ফাইলের <b>কোয়ালিটি বা এপিসোড</b> লিখুন।", parse_mode="HTML")
+async def receive_more_file_auto(m: types.Message, state: FSMContext):
+    key = _collect_key(m)
+    async with _collect_lock(key):
+        data = await state.get_data()
+        files = data.get("files") or []
+        nxt = int(data.get("next_part") or (( _part_num_of((files or [{}])[-1].get("quality")) or len(files)) + 1))
+        fid = m.video.file_id if m.video else m.document.file_id
+        ftype = "video" if m.video else "document"
+        files.append({"file_id": fid, "file_type": ftype, "quality": f"Part {nxt}"})
+        files = _sorted_upload_files(files)
+        await state.update_data(files=files, next_part=nxt + 1)
+        await state.set_state(AdminStates.waiting_for_more_file)
+        await _sess_save(m.from_user.id, "waiting_for_more_file", await state.get_data())
+        # 🆕 কোনো মেসেজ পাঠানো হয় না — ব্যাচ শেষ হলে (৬ সেকেন্ড শান্তি) ফাইলের নিচে একটাই সামারি যাবে
+        _schedule_batch_summary(m.chat.id, m.from_user.id, len(files))
 
 @dp.message(AdminStates.waiting_for_more_file)
 async def fallback_more_file(m: types.Message):
-    await m.answer("⚠️ শুধুমাত্র <b>ভিডিও/ডকুমেন্ট ফাইল</b> পাঠান। বাতিল করতে /cancel লিখুন।", parse_mode="HTML")
-
-@dp.message(AdminStates.waiting_for_more_quality, F.text)
-async def receive_more_quality(m: types.Message, state: FSMContext):
-    q = m.text.strip()
-    if q.startswith("/"):
-        await m.answer("⚠️ কমান্ড এখানে চলবে না — কোয়ালিটি/এপিসোডের নাম লিখুন, অথবা বাতিল করতে /cancel দিন।", parse_mode="HTML")
-        return
-    data = await state.get_data()
-    files = data.get("files") or []
-    if files: files[-1]["quality"] = q
-    await state.update_data(files=files, quality=q)
-    await _sess_save(m.from_user.id, "waiting_for_more_quality", await state.get_data())
-    quals = [f.get("quality") or "?" for f in files]
-    builder = InlineKeyboardBuilder()
-    builder.button(text="➕ আরও কোয়ালিটি/এপিসোড যোগ করুন", callback_data="more_quality")
-    builder.button(text="➡️ পরবর্তী", callback_data="quality_done")
-    builder.adjust(1)
-    await m.answer(
-        f"✅ যোগ হয়েছে: <b>{', '.join(quals)}</b>\n\nআপনি কি <b>আরও কোয়ালিটি/এপিসোড যোগ</b> করতে চান, নাকি <b>পরবর্তী</b> ধাপে যেতে চান?",
-        reply_markup=builder.as_markup(), parse_mode="HTML")
-
-@dp.message(AdminStates.waiting_for_more_quality)
-async def fallback_more_quality(m: types.Message):
-    await m.answer("⚠️ দয়া করে <b>কোয়ালিটি/এপিসোড (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
+    await m.answer("⚠️ শুধুমাত্র <b>ভিডিও/ডকুমেন্ট ফাইল</b> পাঠান (একসাথে যত খুশি ছুড়ে দিতে পারেন — প্রতিটাই আগের পার্টের পরের পার্ট হবে)। বাতিল করতে /cancel লিখুন।", parse_mode="HTML")
 
 # 🛡️ StateFilter(None) আবশ্যক (Movie Box-এর সেম ফিক্স): এই হ্যান্ডলার শুধু ফ্রেশ-আপলোড শুরু করবে
 # (কোনো প্রসেসে না থাকা অবস্থায়)। আগে state-ফিল্টার ছিল না — অ্যাডমিন যেকোনো ধাপে/ব্রডকাস্টে
@@ -1416,10 +1505,10 @@ async def receive_movie_file(m: types.Message, state: FSMContext):
         if sess:
             step, sdata = sess
             if step == "waiting_for_more_file":
-                # মাল্টি-কোয়ালিটি লুপের "পরবর্তী ফাইল" ধাপ ছিল → নতুন আপলোড নয়, লুপটাই চলবে
+                # 🆕 অটো-পার্ট কালেক্ট-লুপ চলছিল → নতুন আপলোড নয়, এই ফাইলটাও পরের পার্ট হিসেবেই জমবে
                 await state.set_state(AdminStates.waiting_for_more_file)
                 await state.update_data(**sdata)
-                await receive_more_file(m, state)
+                await receive_more_file_auto(m, state)
                 return
             await m.answer(
                 f"⚠️ একটা আপলোড/প্রসেস এখনো চলছে — এখন <b>{_STEP_NAMES.get(step, step)}</b> ধাপে আছেন।\n\n"
@@ -1428,9 +1517,31 @@ async def receive_movie_file(m: types.Message, state: FSMContext):
     fid = m.video.file_id if m.video else m.document.file_id
     ftype = "video" if m.video else "document"
     await state.set_state(AdminStates.waiting_for_photo)
-    await state.update_data(file_id=fid, file_type=ftype, categories=[])
+    await state.update_data(file_id=fid, file_type=ftype, files=[{"file_id": fid, "file_type": ftype, "quality": None}], categories=[], next_part=None)
     await _sess_save(m.from_user.id, "waiting_for_photo", await state.get_data())
     await m.answer("✅ ফাইল পেয়েছি! এবার মুভির <b>পোস্টার/ছবি</b> পাঠান (পোস্টার ছাড়া আপলোড করতে চাইলে <b>/skip</b> লিখুন)।", parse_mode="HTML")
+
+# 🆕 অ্যালবাম-বাফার (Movie Box-এর সেম ডিজাইন): প্রথম ভিডিও দেওয়ার সাথে সাথে আরও ভিডিও একসাথে
+# (অ্যালবামে) ছুড়ে দিলে বাকিগুলো হারিয়ে যায় না — পোস্টার/নাম/পার্ট-ধাপ চলাকালীন বাফার হয়ে থাকে,
+# পার্ট-নম্বর দেওয়া মাত্র প্রথম ফাইল Part N, বাফারের বাকিগুলো ক্রমে Part N+1, N+2… হয়ে যাবে।
+async def _buffer_extra_file(m: types.Message, state: FSMContext):
+    async with _collect_lock(_collect_key(m)):
+        data = await state.get_data()
+        pend = data.get("pending_extra") or []
+        fid = m.video.file_id if m.video else m.document.file_id
+        pend.append({"file_id": fid, "file_type": "video" if m.video else "document"})
+        await state.update_data(pending_extra=pend)
+        # 🛡️ সেশন-স্টেপ = বর্তমান FSM-স্টেটই (পোস্টার/নাম/পার্ট — যে ধাপে আছি সেখান থেকেই রিজিউম হবে)
+        st = await state.get_state()
+        await _sess_save(m.from_user.id, (st.split(":", 1)[1] if st and ":" in st else "waiting_for_photo"), await state.get_data())
+    await m.answer(
+        f"📄 আরেকটা ফাইল বাফার হয়েছে (মোট <b>{len(pend)}টা</b> অপেক্ষমাণ)।\n"
+        "✅ চিন্তা নেই — আপলোড শেষ হওয়ার পরে এগুলোও ক্রমান্বয়ে পার্ট হিসেবে জমা হবে (কিছু হারাবে না)।\n"
+        "👉 আগে বর্তমান ধাপটা শেষ করুন।", parse_mode="HTML")
+
+@dp.message(AdminStates.waiting_for_photo, F.content_type.in_({'video', 'document'}), lambda m: m.from_user.id in admin_cache)
+async def buffer_files_at_photo(m: types.Message, state: FSMContext):
+    await _buffer_extra_file(m, state)
 
 @dp.message(AdminStates.waiting_for_photo, F.photo)
 async def receive_movie_photo(m: types.Message, state: FSMContext):
@@ -1452,6 +1563,10 @@ async def skip_movie_photo(m: types.Message, state: FSMContext):
 async def fallback_photo(m: types.Message):
     await m.answer("⚠️ পোস্টার হিসেবে শুধুমাত্র <b>ছবি (Photo)</b> পাঠান, অথবা <b>/skip</b> লিখে পোস্টার ছাড়া এগিয়ে যান। বাতিল করতে /cancel লিখুন।", parse_mode="HTML")
 
+@dp.message(AdminStates.waiting_for_title, F.content_type.in_({'video', 'document'}), lambda m: m.from_user.id in admin_cache)
+async def buffer_files_at_title(m: types.Message, state: FSMContext):
+    await _buffer_extra_file(m, state)
+
 @dp.message(AdminStates.waiting_for_title, F.text)
 async def receive_movie_title(m: types.Message, state: FSMContext):
     q = m.text.strip()
@@ -1459,58 +1574,82 @@ async def receive_movie_title(m: types.Message, state: FSMContext):
         await m.answer("⚠️ কমান্ড এখানে চলবে না — মুভির নাম লিখুন, অথবা বাতিল করতে /cancel দিন।", parse_mode="HTML")
         return
     await state.update_data(title=q)
-    await state.set_state(AdminStates.waiting_for_quality)
-    await _sess_save(m.from_user.id, "waiting_for_quality", await state.get_data())
-    await m.answer("✅ এবার <b>এপিসোড বা কোয়ালিটি</b> লিখুন।", parse_mode="HTML")
+    await state.set_state(AdminStates.waiting_for_part)
+    await _sess_save(m.from_user.id, "waiting_for_part", await state.get_data())
+    # 🆕 মালিকের নতুন ফ্লো: নামের পরে কোনো সাল/ক্যাটাগরি/কোয়ালিটি চাওয়া হয় না —
+    # শুধু "এই ভিডিওটা কোন পার্ট?" — বাকি ফাইলগুলো নিজে নিজে পরের পার্ট হয়ে যাবে
+    await m.answer(
+        f"✅ <b>{q}</b> সেভ হয়েছে!\n\n"
+        "🔢 এই ভিডিওটা কি <b>পার্ট 1 নাকি 2</b>? শুধু <b>পার্ট-নম্বর</b> লিখুন (যেমন: <code>1</code> বা <code>Part 1</code>)।",
+        parse_mode="HTML")
 
 @dp.message(AdminStates.waiting_for_title)
 async def fallback_title(m: types.Message):
     await m.answer("⚠️ দয়া করে <b>মুভির নাম (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
 
-@dp.message(AdminStates.waiting_for_quality, F.text)
-async def receive_movie_quality(m: types.Message, state: FSMContext):
-    # 🆕 মাল্টি-কোয়ালিটি: প্রথম ফাইল+কোয়ালিটি files-লিস্টে বসে, তারপর বাটন —
-    # "আরও কোয়ালিটি যোগ করুন" (নতুন ফাইল) অথবা "পরবর্তী" (অ্যাকশন-মেনু)।
+@dp.message(AdminStates.waiting_for_part, F.content_type.in_({'video', 'document'}), lambda m: m.from_user.id in admin_cache)
+async def buffer_files_at_part(m: types.Message, state: FSMContext):
+    await _buffer_extra_file(m, state)
+
+@dp.message(AdminStates.waiting_for_part, F.text)
+async def receive_part_number(m: types.Message, state: FSMContext):
     q = m.text.strip()
     if q.startswith("/"):
-        await m.answer("⚠️ কমান্ড এখানে চলবে না — কোয়ালিটি/এপিসোডের নাম লিখুন, অথবা বাতিল করতে /cancel দিন।", parse_mode="HTML")
+        await m.answer("⚠️ কমান্ড এখানে চলবে না — পার্ট-নম্বর লিখুন (যেমন: <code>1</code>), অথবা বাতিল করতে /cancel দিন।", parse_mode="HTML")
+        return
+    num = _part_num_of(q)
+    if not num or not (1 <= num <= 500):
+        await m.answer("⚠️ শুধু <b>পার্ট-নম্বর</b> লিখুন — যেমন: <code>1</code> বা <code>Part 1</code> (১ থেকে ৫০০-এর মধ্যে)।", parse_mode="HTML")
         return
     data = await state.get_data()
-    files = [{"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": q}]
-    await state.update_data(files=files, quality=q)
-    await _sess_save(m.from_user.id, "waiting_for_quality", await state.get_data())
-    builder = InlineKeyboardBuilder()
-    builder.button(text="➕ আরও কোয়ালিটি/এপিসোড যোগ করুন", callback_data="more_quality")
-    builder.button(text="➡️ পরবর্তী", callback_data="quality_done")
-    builder.adjust(1)
-    await m.answer(
-        f"✅ যোগ হয়েছে: <b>{q}</b>\n\nআপনি কি <b>আরও কোয়ালিটি/এপিসোড যোগ</b> করতে চান, নাকি <b>পরবর্তী</b> ধাপে যেতে চান?",
-        reply_markup=builder.as_markup(), parse_mode="HTML")
-
-@dp.message(AdminStates.waiting_for_quality)
-async def fallback_quality(m: types.Message):
-    await m.answer("⚠️ দয়া করে <b>কোয়ালিটি (টেক্সট)</b> লিখুন। অথবা /cancel লিখুন।", parse_mode="HTML")
-
-# 🆕 মাল্টি-কোয়ালিটি লুপের বাটন — প্রথম কোয়ালিটির পরেও, নতুন কোয়ালিটির পরেও একই বাটন কাজ করে
-@dp.callback_query(StateFilter(AdminStates.waiting_for_quality, AdminStates.waiting_for_more_quality), F.data == "more_quality")
-async def add_more_quality_cb(c: types.CallbackQuery, state: FSMContext):
-    data = await state.get_data()
-    files = data.get("files") or []
-    # শেষ ফাইলের কোয়ালিটি এখনো না লিখলে আগে সেটা লিখতে বলা হয় — নাহলে কোয়ালিটি-ছাড়া ফাইল জমে যেত
-    if files and not files[-1].get("quality"):
-        return await c.answer("⚠️ আগে শেষ ফাইলটির কোয়ালিটি/এপিসোড লিখুন!", show_alert=True)
+    files = data.get("files") or [{"file_id": data.get("file_id"), "file_type": data.get("file_type"), "quality": None}]
+    # 🆕 প্রথম ফাইলের লেবেলই হলো এই পার্ট-নম্বর — এর পরের প্রতিটা ফাইল অটো Part num+1, num+2…
+    if files:
+        files[0]["quality"] = f"Part {num}"
+    # 🆕 অ্যালবাম-বাফার খালি: পোস্টার/নাম-ধাপে একসাথে ছাড়া ফাইলগুলো ক্রমে পরের পার্টগুলো নেবে
+    pend = data.get("pending_extra") or []
+    for p in pend:
+        num += 1
+        files.append({"file_id": p["file_id"], "file_type": p.get("file_type", "video"), "quality": f"Part {num}"})
+    files = _sorted_upload_files(files)
+    await state.update_data(files=files, next_part=num + 1, pending_extra=[])
     await state.set_state(AdminStates.waiting_for_more_file)
-    await _sess_save(c.from_user.id, "waiting_for_more_file", await state.get_data())
-    await safe_edit(c, "✅ ঠিক আছে! এবার <b>পরবর্তী ফাইলটা শেয়ার</b> করুন (ভিডিও/ডকুমেন্ট)।", alert="📥 নতুন ফাইল পাঠান")
+    await _sess_save(m.from_user.id, "waiting_for_more_file", await state.get_data())
+    if pend:
+        # বাফার থেকে পার্ট বসানো শেষ → ফাইলগুলোর নিচে সামারি (বাকি ফাইল শেয়ার করা যাবে / পরবর্তীতে যান)
+        _first_buf = num - len(pend) + 1  # বাফারের প্রথম ফাইলের পার্ট-নম্বর
+        _schedule_batch_summary(m.chat.id, m.from_user.id, len(files))
+        await m.answer(
+            f"✅ মোট <b>{len(files)}টি</b> ফাইল সেভ হয়েছে (<b>Part {_first_buf} – Part {num}</b>, বাফারের {len(pend)}টাসহ)!\n\n"
+            "📥 <b>আরও ফাইল থাকলে এখনই ছেড়ে দিন</b> — একসাথে যত খুশি (আনলিমিটেড), আমি নিজে নিজে পরের পার্টগুলো ধরে নিব।\n"
+            "✅ সব শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে চাপুন।",
+            reply_markup=_collect_kb(), parse_mode="HTML")
+        return
+    await m.answer(
+        f"✅ <b>Part {num}</b> সেভ হয়েছে! 🗃️ লিঙ্ক হয়েছে (1টি): <b>Part {num}</b>\n\n"
+        "📥 <b>আপনি এখন বাকি ভিডিওগুলো ছেড়ে দিন</b> — একসাথে ৯-১০টা বা যত খুশি (আনলিমিটেড),\n"
+        "আমি নিজে নিজে পার্ট বাই পার্ট ধরে নিব: <b>Part " + str(num + 1) + ", Part " + str(num + 2) + ", Part " + str(num + 3) + "…</b>\n"
+        "প্রতি ব্যাচ শেষ হলে আমি ফাইলগুলোর নিচে মোট কাউন্ট দিয়ে জানিয়ে দেব।\n"
+        "✅ সব ফাইল দেওয়া শেষ হলে নিচের <b>পরবর্তীতে যান</b> বাটনে চাপুন।",
+        reply_markup=_collect_kb(), parse_mode="HTML")
 
-@dp.callback_query(StateFilter(AdminStates.waiting_for_quality, AdminStates.waiting_for_more_quality), F.data == "quality_done")
-async def quality_done_next_cb(c: types.CallbackQuery, state: FSMContext):
+@dp.message(AdminStates.waiting_for_part)
+async def fallback_part(m: types.Message):
+    await m.answer("⚠️ শুধু <b>পার্ট-নম্বর (টেক্সট)</b> লিখুন — যেমন: <code>1</code> বা <code>Part 1</code>। অথবা /cancel লিখুন।", parse_mode="HTML")
+
+# ➡️ "পরবর্তীতে যান" — সব ফাইল (পার্ট) দেওয়া শেষ হলে অ্যাকশন-মেনু (Movie Box-এর সেম সিস্টেম:
+#    ওদের "এখনই পাবলিশ"-এর বদলে আমাদের নিজের সিস্টেম — লগ/ব্রডকাস্ট/অ্যাড-অনলি)
+@dp.callback_query(AdminStates.waiting_for_more_file, F.data == "more_files_done")
+async def more_files_done_cb(c: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     files = data.get("files") or []
     if files and not files[-1].get("quality"):
-        return await c.answer("⚠️ আগে শেষ ফাইলটির কোয়ালিটি/এপিসোড লিখুন!", show_alert=True)
+        return await c.answer("⚠️ আগে প্রথম ফাইলটির পার্ট-নম্বর সেট করুন!", show_alert=True)
+    # 🆕 পেন্ডিং ব্যাচ-টাইমার বাতিল — পরে আর কোনো অপ্রয়োজনীয় সামারি-মেসেজ যাবে না
+    if c.message: _cancel_batch_timer((c.message.chat.id, c.from_user.id))
+    files = _sorted_upload_files(files)
+    await state.update_data(files=files)
     quals = [f.get("quality") or "?" for f in files]
-    # ⚠️ এই বটে সাল/ক্যাটাগরি ধাপ নেই (মালিকের নির্দেশ) — "পরবর্তী" চাপলে সরাসরি অ্যাকশন-মেনু
     await state.set_state(AdminStates.waiting_for_action)
     await _sess_save(c.from_user.id, "action_menu", await state.get_data())
     builder = InlineKeyboardBuilder()
@@ -1563,7 +1702,7 @@ async def _insert_movie_files(data, selected_cats):
 # পোস্ট অন্তত যায়; আসল ফলাফল (সফল/ব্যর্থ) রিটার্ন করে — আর কোনো ভুয়া "পোস্ট হয়েছে" নেই।
 async def send_log_post(data, movie_id):
     quals = _post_quals(data)
-    q_label = "Episodes" if _is_series_quals(quals) else "Quality"
+    q_label = "Episodes" if _is_series_quals(quals) else ("Parts" if _is_part_quals(quals) else "Quality")
     if not LOG_CHANNEL_ID:
         return False, "লগ চ্যানেল সেট নেই (LOG_CHANNEL_ID)"
     try:
@@ -1657,7 +1796,7 @@ async def run_movie_broadcast(data, admin_id, movie_id=None):
     bcast_markup = types.InlineKeyboardMarkup(inline_keyboard=bcast_kb)
     # 🆕 মাল্টি-কোয়ালিটি: সব কোয়ালিটি/এপিসোড একসাথে দেখায় (পর্ব-ধাঁচ হলে 'Episodes' লেবেল)
     _quals_b = _post_quals(data)
-    _qlabel_b = "Episodes" if _is_series_quals(_quals_b) else "Quality"
+    _qlabel_b = "Episodes" if _is_series_quals(_quals_b) else ("Parts" if _is_part_quals(_quals_b) else "Quality")
     bcast_text = f"🆕 <b>New Movie Alert!</b>\n\n🎬 <b>{data['title']}</b>\n📺 {_qlabel_b}: <b>{', '.join(_quals_b)}</b>\n\n👇 এখনই দেখুন!"
     
     now = datetime.datetime.utcnow()
@@ -2856,6 +2995,46 @@ async def web_ui(request: Request):
             </div>
         </div>
 
+        <!-- 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার (Movie Box-এর সেম সিস্টেম কপি — মনিটেগ-স্টাইল রেফারেন্স):
+             ডাইরেক্ট-লিঙ্ক আর বাইরের ব্রাউজারে না নিয়ে মিনি-অ্যাপের ভিতরেই ওয়েবসাইট-ভিউ:
+             টপ-বারে "Ad" ব্যাজ + লোগো + বটের নাম (BD Viral Bot) + কাউন্টডাউন + ✕ বাটন।
+             • কাউন্টডাউন শুরু হয় iframe-এর অ্যাড-পেজ লোড হলে ("লোড হচ্ছে…" চিপ);
+               ৭ সে-তে লোড না হলে ক্যাশ-বাস্টার রিট্রাই, ১২ সে-তেও না হলে সেফটি-স্টার্ট (গেট কখনো আটকায় না)
+             • ✕ চাপলে সময়ের আগে বাধা ("X সেকেন্ড বাকি"), শেষ হলে বন্ধ করা যায়
+             • iOS/Mac/পিসি-তে অটো বাইরের-ব্রাউজার মোড — কাউন্টডাউন-ওভারলে দুই পথেই চলে -->
+        <style>
+            #inappAdBrowser { position:fixed; inset:0; z-index:99999; background:#0B0F1F; display:none; flex-direction:column; }
+            #inappAdBar { display:flex; align-items:center; gap:8px; padding:9px 12px; background:#111827; border-bottom:1px solid #1F2A44; flex:0 0 auto; min-height:52px; box-sizing:border-box; }
+            .inapp-ad-badge { background:#FBBF24; color:#111; font-size:12px; font-weight:900; padding:3px 9px; border-radius:7px; letter-spacing:.4px; flex:0 0 auto; }
+            .inapp-ad-logo { width:26px; height:26px; border-radius:8px; background:linear-gradient(45deg,#ff416c,#ff4b2b); color:#fff; font-weight:900; font-size:15px; display:flex; align-items:center; justify-content:center; flex:0 0 auto; }
+            .inapp-ad-name { font-size:15px; font-weight:800; color:#F3F4F6; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:0 1 auto; }
+            #inappAdTimerChip { font-size:12px; font-weight:800; color:#C4B5FD; background:rgba(124,108,255,.16); border:1px solid rgba(124,108,255,.35); padding:4px 10px; border-radius:999px; white-space:nowrap; flex:0 0 auto; }
+            #inappAdTimerChip.done { color:#4ADE80; background:rgba(74,222,128,.14); border-color:rgba(74,222,128,.4); }
+            #inappAdCloseBtn { width:34px; height:34px; border-radius:50%; background:#EF4444; color:#fff; font-size:16px; font-weight:900; border:none; cursor:pointer; flex:0 0 auto; display:flex; align-items:center; justify-content:center; opacity:.45; }
+            #inappAdCloseBtn.done { opacity:1; animation:inappPulse 1.4s infinite; }
+            #inappAdCloseBtn.shake { animation:inappShake .45s; opacity:1; }
+            #inappAdBackBtn, #inappAdReloadBtn { width:32px; height:32px; border-radius:50%; background:rgba(148,163,184,.16); color:#CBD5E1; font-size:17px; font-weight:900; border:1px solid rgba(148,163,184,.35); cursor:pointer; flex:0 0 auto; display:flex; align-items:center; justify-content:center; }
+            #inappAdBackBtn:active, #inappAdReloadBtn:active { background:rgba(148,163,184,.34); }
+            @keyframes inappPulse { 0%,100% { box-shadow:0 0 0 0 rgba(239,68,68,.55); } 50% { box-shadow:0 0 0 8px rgba(239,68,68,0); } }
+            @keyframes inappShake { 0%,100% { transform:translateX(0); } 20% { transform:translateX(-5px); } 40% { transform:translateX(5px); } 60% { transform:translateX(-4px); } 80% { transform:translateX(4px); } }
+            #inappAdProg { height:3px; background:#1F2A44; flex:0 0 auto; }
+            #inappAdProg i { display:block; height:100%; width:100%; background:linear-gradient(90deg,#7C6CFF,#22D3EE); transition:width .25s linear; }
+            #inappAdFrame { flex:1 1 auto; width:100%; border:none; background:#fff; }
+        </style>
+        <div id="inappAdBrowser">
+            <div id="inappAdBar">
+                <button id="inappAdBackBtn" onclick="inappAdBack_()" title="ফিরে যান (বিজ্ঞাপন বাদ)">←</button>
+                <span class="inapp-ad-badge">Ad</span>
+                <span class="inapp-ad-logo">B</span>
+                <span class="inapp-ad-name">BD Viral Bot</span>
+                <span id="inappAdTimerChip">⏳ ...</span>
+                <button id="inappAdReloadBtn" onclick="inappAdReload_()" title="অ্যাড-পেজ রিলোড">⟳</button>
+                <button id="inappAdCloseBtn" onclick="inappAdCloseClick_()">✕</button>
+            </div>
+            <div id="inappAdProg"><i id="inappAdProgBar"></i></div>
+            <iframe id="inappAdFrame" src="about:blank" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms allow-top-navigation-by-user-activation" allow="autoplay; fullscreen; encrypted-media; picture-in-picture; clipboard-write; storage-access" referrerpolicy="no-referrer-when-downgrade"></iframe>
+        </div>
+
         <!-- 🎯 "ফাইলটি প্রস্তুত!" গেট — ব্রডকাস্ট/লগ চ্যানেল পোস্ট/শেয়ার লিংকে Watch Now চাপলে সবাই আগে এটা দেখবে (Movie Box-এর সেম সিস্টেম).
              Watch Now ক্লিকে অ্যাড খুলবে → প্যানেল-সেট সেকেন্ড (ডিফল্ট ৫) পূর্ণ হলে ফিরে এসেই ফোন ভাইব্রেট করবে →
              ফিরে এসে "ফাইলটি দেখুন" চাপলেই মুভির পেজ খুলবে। ডাউনলোড গেট আগের মতোই আলাদাভাবে কাজ করবে। -->
@@ -3495,6 +3674,7 @@ async def web_ui(request: Request):
                মুভির পেজ খুলবে। ডাউনলোড গেট (১০ সেকেন্ড) আগের মতোই আলাদাভাবে কাজ করবে। ═══ */
             let gateMovie = null; let gateStep = 0; let gateGateId = null; let gateTimer = null; let gateBuzzDone = false; let gateWaitSec = 5;  // 📳 Watch-গেটের হ্যাপটিক একবারই
             function wbWatchReset() {
+                try { if (typeof inappAdSt !== 'undefined' && inappAdSt.active) inappAdHide_(); } catch(eInapp) {}  // 🆕 খোলা ওভারলে থাকলে বন্ধ — স্টেল কলব্যাক আটকায়
                 if (gateGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: gateGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} }
                 gateGateId = null; gateStep = 0; gateBuzzDone = false;
                 try { localStorage.removeItem('vb_watch_gate'); } catch(e) {}
@@ -3530,17 +3710,27 @@ async def web_ui(request: Request):
                         gateGateId = g.gate_id;
                         try { localStorage.setItem('vb_watch_gate', JSON.stringify({g: gateGateId, m: String(fid || ''), t: Date.now()})); } catch(e) {}
                         gateWaitSec = (typeof g.wait === 'number' && g.wait > 0) ? g.wait : 5;
-                        tg.openLink(g.link);
+                        /* 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার (Movie Box-এর সেম সিস্টেম): Watch Now গেটের লিঙ্কও মিনি-অ্যাপের
+                           ভিতরেই খুলবে — কাউন্টডাউন শেষ হলে অটোমেটিক gateAutoVerify() (সরাসরি ফাইলের পেজ)।
+                           ← ব্যাক চাপলে গেট-রিসেট; iOS/Mac/পিসি-তে অটো বাইরের-ব্রাউজার ফলব্যাক —
+                           সেক্ষেত্রে নিচের adWasHidden/adAwayStart-বিকন হিসাব (gateTimer) আগের মতোই কাজ করবে। */
                         gateStep = 1;
                         adStartTime = Date.now(); adAwayMs = 0; adAwayStart = null; adWasHidden = false;
+                        inappAdOpenUI_(g.link, gateWaitSec, 'generic', function() { gateAutoVerify(); }, function() {
+                            // ↩️ ব্যাক = Watch-গেট বাতিল — চলমান সার্ভার-গেট abort + মোডাল রিসেট
+                            if (gateGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: gateGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} }
+                            wbWatchReset();
+                            closeModal('fileGateModal');
+                        });
                         let left = gateWaitSec;
                         btn.innerText = `⏳ অপেক্ষা করুন ${left}s`;
                         if (gateTimer) clearInterval(gateTimer);
                         const t0 = Date.now();
-                        // ⏱️ ওয়াল-ক্লক কাউন্টডাউন — PC-তে এক্সটার্নাল ব্রাউজারে খুললেও বাটন আটকাবে না
+                        // ⏱️ ওয়াল-ক্লক কাউন্টডাউন — বাইরের-ব্রাউজার ফলব্যাকে ফিরে এলেও বাটন আটকাবে না
+                        // (ইন-অ্যাপ মোডে adWasHidden আর হয় না — ওভারলে-কলব্যাক-ই gateAutoVerify ডাকে)
                         gateTimer = setInterval(function() {
                             const rem = Math.max(0, Math.ceil((left * 1000 - (Date.now() - t0)) / 1000));
-                            // 📡 মালিকের নতুন অটো-ফ্লো (Movie Box-এর সেম সিস্টেম): ৫ সেকেন্ড পূর্ণ + ইউজার অ্যাড থেকে অ্যাপে ফিরে এলেই
+                            // 📡 মালিকের নতুন অটো-ফ্লো (Movie Box-এর সেম সিস্টেম): সেকেন্ড পূর্ণ + ইউজার অ্যাড থেকে অ্যাপে ফিরে এলেই
                             // সরাসরি ফাইলের পেজ — "✅ ফাইলটি দেখুন" বাটন-চাপ আর লাগবে না।
                             if (rem <= 0 && adWasHidden && adAwayStart === null) { clearInterval(gateTimer); gateTimer = null; gateAutoVerify(); }
                             else if (rem > 0) { btn.innerText = `⏳ অপেক্ষা করুন ${rem}s`; }
@@ -3614,33 +3804,194 @@ async def web_ui(request: Request):
             // অ্যাপে ফিরে বসে থাকলে টাইমার এগোবে না — আগে ফিরলে আবার শুরু থেকে অ্যাড দেখতে হবে
             function adTotalAway() { return adAwayMs + (adAwayStart !== null ? (Date.now() - adAwayStart) : 0); }
 
+            /* ═══ 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার (Movie Box-এর সেম সিস্টেম কপি — নাম: BD Viral Bot) ═══
+               ডাউনলোড/Watch Now গেটের অ্যাড আর বাইরের ব্রাউজারে না নিয়ে মিনি-অ্যাপের ভিতরেই:
+               টপ-বারে "Ad" ব্যাজ + লোগো "B" + "BD Viral Bot" + কাউন্টডাউন ("Close in Xs") + ✕ বাটন।
+               • লোড-ওয়েট: কাউন্টডাউন শুরু হয় iframe-এর অ্যাড-পেজ লোড হলে; ৭ সে-তে লোড না হলে
+                 ক্যাশ-বাস্টার রিট্রাই; ১২ সে-তেও না হলে সেফটি-স্টার্ট (গেট কখনো আটকায় না)
+               • ✕ চাপলে সময়ের আগে বাধা ("X সেকেন্ড বাকি"), শেষ হলে বন্ধ; ← চাপলে গেট-বাতিল
+               • iOS/iPad/Mac/পিসি (tdesktop/web) → অটো বাইরের-ব্রাউজার — ওভারলে-কাউন্টডাউন তবু চলে,
+                 ফিরে এলে অটো-ভেরিফাই — অ্যাড দেখা ও ফাইল-ডেলিভারি দুই পথেই নিশ্চিত */
+            function bnNum(n) { return String(n); }  // বাংলা-সংখ্যা শিম (Movie Box-এর হেল্পার)
+            function showPulldown(msg, kind) {  // ছোট টোস্ট-শিম (Movie Box-এর পুলডাউন-বারের বদলে)
+                try {
+                    let t = document.createElement('div');
+                    t.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:84px;z-index:100000;background:#1e293b;color:#e2e8f0;padding:10px 16px;border-radius:12px;font-size:13px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,.45);max-width:88%;text-align:center;';
+                    t.textContent = msg; document.body.appendChild(t);
+                    setTimeout(function() { try { t.remove(); } catch(e) {} }, 3200);
+                } catch(e) { try { tg.showAlert(msg); } catch(e2) {} }
+            }
+            let inappAdSt = { active: false, mode: '', timer: null, wait: 10, t0: 0, done: false, cb: null, onBack: null, link: '', loading: false, loadWaitTimer: null, retryTimer: null, extFallback: false, ext: false };
+            function inappAdStartCountdown_() {
+                /* ⏱️ আসল কাউন্টডাউন-স্টার্ট — অ্যাড-পেজ লোড হলে/সেফটি-ক্যাপে ডাকা হয়;
+                   টাইমার একবারই শুরু — সেফটি-ক্যাপের পরে দেরিতে লোড হলেও রিসেট হবে না */
+                if (!inappAdSt.active || inappAdSt.done || inappAdSt.timer) return;
+                inappAdSt.loading = false; inappAdSt.t0 = Date.now();
+                inappAdUI_(inappAdSt.wait * 1000);
+                inappAdSt.timer = setInterval(inappAdTick_, 250);
+            }
+            function inappAdFrameOnload_() {
+                /* 🖼 iframe-এ অ্যাড-পেজ লোড হয়েছে → এখনই কাউন্টডাউন শুরু */
+                if (!inappAdSt.active || inappAdSt.done) return;
+                try { if (inappAdSt.loadWaitTimer) { clearTimeout(inappAdSt.loadWaitTimer); inappAdSt.loadWaitTimer = null; } if (inappAdSt.retryTimer) { clearTimeout(inappAdSt.retryTimer); inappAdSt.retryTimer = null; } } catch(e) {}
+                inappAdStartCountdown_();
+            }
+            function inappAdUseExternal_() {
+                /* 🌐 কোথায় অ্যাড খুলবে — 'auto': Android মোবাইল → মিনি-ব্রাউজার (ওভারলে iframe);
+                   iPhone/iPad/Mac আর পিসি/ল্যাপটপ (ios/macos/tdesktop/web) → বাইরের ব্রাউজার —
+                   সিস্টেম-ব্রাউজারে অ্যাড-নেটওয়ার্ক প্রপারলি চলে (iframe-এর XFO/কুকি-ব্লক নেই) */
+                try {
+                    const p = String((typeof tg !== 'undefined' && tg.platform) || '').toLowerCase();
+                    if (p === 'ios' || p === 'macos' || p === 'tdesktop' || p === 'web') return true;
+                } catch(e) {}
+                return false;
+            }
+            function inappAdOpenUI_(link, waitSec, mode, cb, onBack) {
+                adGateInappOpen = true;  // 🛡️ ওভারলে চলাকালীন পুরনো visibility-বিকন-ফ্লো থামবে (নিচের গার্ড)
+                if (inappAdSt.timer) { clearInterval(inappAdSt.timer); inappAdSt.timer = null; }  /* পুরনো সেশনের টাইমার — নতুন গেটে লোড-ওয়েট স্টেট ওভাররাইড করতে পারে না */
+                inappAdSt.active = true; inappAdSt.mode = mode || 'generic'; inappAdSt.link = String(link || '');
+                inappAdSt.wait = Math.max(1, parseInt(waitSec) || 10); inappAdSt.t0 = Date.now();
+                inappAdSt.done = false; inappAdSt.cb = cb || null; inappAdSt.onBack = onBack || null;
+                inappAdSt.loading = false; inappAdSt.extFallback = false;
+                document.getElementById('adGateModal') && (document.getElementById('adGateModal').style.display = 'none');
+                document.getElementById('inappAdBrowser').style.display = 'flex';
+                if (inappAdUseExternal_()) {
+                    /* 🌐 বাইরের-ব্রাউজার মোড: অ্যাড-লিঙ্ক ডিফল্ট ব্রাউজারে খুলে যায় (নেটওয়ার্কের
+                       কুকি-ভেরিফিকেশন সবচেয়ে ভালো পায়); কাউন্টডাউন-ওভারলে ও অটো-ভেরিফাই তবু এখানেই চলে */
+                    inappAdSt.ext = true;
+                    try { document.getElementById('inappAdFrame').src = 'about:blank'; } catch(e) {}
+                    try { tg.openLink(link); } catch(e) { try { window.open(link, '_blank'); } catch(e2) {} }
+                    inappAdStartCountdown_();  // বাইরে খুলছে — অপেক্ষার দরকার নেই, এখনই টাইমার
+                    return;
+                }
+                inappAdSt.ext = false;
+                /* 🖼 ইন-অ্যাপ মোড: কাউন্টডাউন এখনই শুরু নয় — চিপে "লোড হচ্ছে…", iframe-লোডে শুরু */
+                inappAdSt.loading = true;
+                try { document.getElementById('inappAdFrame').src = link; } catch(e) { inappAdStartCountdown_(); return; }
+                const chip = document.getElementById('inappAdTimerChip');
+                try { chip.innerHTML = '⏳ লোড হচ্ছে…'; chip.className = 'load'; document.getElementById('inappAdCloseBtn').className = 'load'; document.getElementById('inappAdProgBar').style.width = '100%'; } catch(e2) {}
+                try {
+                    const fr = document.getElementById('inappAdFrame');
+                    if (inappAdSt._onload) { try { fr.removeEventListener('load', inappAdSt._onload); } catch(e3) {} }
+                    inappAdSt._onload = inappAdFrameOnload_;
+                    fr.addEventListener('load', inappAdFrameOnload_);
+                } catch(e4) { inappAdStartCountdown_(); return; }
+                /* 🔁 ৭ সে: লোড না হলে একবার ক্যাশ-বাস্টার রিট্রাই (স্লো নেটওয়ার্কে ফাঁকা-সাদা পেজ ফিক্স) */
+                inappAdSt.retryTimer = setTimeout(function() {
+                    if (!inappAdSt.active || inappAdSt.done || !inappAdSt.loading) return;
+                    try { const fr2 = document.getElementById('inappAdFrame'); fr2.src = inappAdSt.link + (inappAdSt.link.indexOf('?') > -1 ? '&' : '?') + 'vbr=' + Date.now(); } catch(e) {}
+                }, 7000);
+                /* 🛡 ১২ সে: সেফটি-ক্যাপ — কাউন্টডাউন তবু শুরু (গেট কখনো আটকাবে না) */
+                inappAdSt.loadWaitTimer = setTimeout(function() {
+                    if (!inappAdSt.active || inappAdSt.done || !inappAdSt.loading) return;
+                    inappAdStartCountdown_();
+                }, 12000);
+            }
+            /* ↩️ "ব্যাক বাটন": ইউজার অ্যাড থেকে বেরিয়ে আসতে পারে। ব্যাক = গেট-বাতিল (ফাইল নেই);
+               অ্যাড পুরো দেখলে আগের মতোই প্রসেস কমপ্লিট হবে — সার্ভার নিজেই যাচাই করে, বাইপাস অসম্ভব */
+            function inappAdBack_() {
+                if (!inappAdSt.active) return;
+                const ob = inappAdSt.onBack; inappAdSt.onBack = null;
+                inappAdHide_();
+                if (ob) { try { ob(); } catch(e) {} }
+                else { try { closeModal('adModal'); resetAdModal(); } catch(e2) {} }
+                try { showPulldown('↩️ বিজ্ঞাপন থেকে বেরিয়ে এসেছেন — ফাইল পেতে আবার "বিজ্ঞাপন খুলুন" চাপুন', 'info'); } catch(e2) {}
+            }
+            /* 🔄 ম্যানুয়াল রিলোড — ফাঁকা/আটকে-থাকা অ্যাড-পেজ ইউজার নিজেই রিফ্রেশ করতে পারে;
+               কাউন্টডাউন রিসেট হয় না, শুধু iframe-পেজ নতুন করে লোড হয় */
+            function inappAdReload_() {
+                if (!inappAdSt.active || inappAdSt.done) return;
+                if (inappAdSt.ext || inappAdUseExternal_()) { try { tg.openLink(inappAdSt.link); } catch(e) { try { window.open(inappAdSt.link, '_blank'); } catch(e2) {} } return; }
+                try {
+                    const fr = document.getElementById('inappAdFrame');
+                    try { fr.contentWindow.location.reload(); }
+                    catch(e) { fr.src = fr.src; }  /* ক্রস-অরিজিনে reload() ব্লকড → একই URL আবার নেভিগেট */
+                } catch(e3) {}
+            }
+            function inappAdTick_() {
+                if (!inappAdSt.active) return;
+                const remain = Math.max(0, inappAdSt.wait * 1000 - (Date.now() - inappAdSt.t0));
+                inappAdUI_(remain);
+                if (remain <= 0 && !inappAdSt.done) { inappAdSt.done = true; inappAdUI_(0); inappAdFinish_(); }
+            }
+            function inappAdFinish_() {
+                /* ⏰ সময় শেষ → কলব্যাক (অটো-ভেরিফাই/ডেলিভারি) — একবারই (cb নিজের হাতে নিয়ে ফেলা হয়) */
+                const cb = inappAdSt.cb; inappAdSt.cb = null;
+                inappAdHide_();
+                if (cb) { try { cb(); } catch(e) {} }
+            }
+            function inappAdUI_(remainMs) {
+                try {
+                    const chip = document.getElementById('inappAdTimerChip');
+                    const btn = document.getElementById('inappAdCloseBtn');
+                    const bar = document.getElementById('inappAdProgBar');
+                    if (inappAdSt.done) {
+                        chip.innerHTML = '✅ Close';
+                        chip.className = 'done'; btn.className = 'done'; bar.style.width = '0%';
+                    } else {
+                        /* মালিকের নির্দেশ (Movie Box-এর রেফারেন্স): কাউন্টডাউন-লেখাটা ইংলিশে — "Close in Xs" */
+                        const s = Math.max(0, Math.ceil(remainMs / 1000));
+                        chip.innerHTML = (inappAdSt.extFallback ? '🌐 ' : '') + 'Close in ' + bnNum(s) + 's';
+                        chip.className = ''; btn.className = '';
+                        bar.style.width = Math.max(0, Math.min(100, (remainMs / (inappAdSt.wait * 1000)) * 100)) + '%';
+                    }
+                } catch(e) {}
+            }
+            function inappAdHide_() {
+                adGateInappOpen = false;
+                inappAdSt.active = false;
+                if (inappAdSt.timer) { clearInterval(inappAdSt.timer); inappAdSt.timer = null; }
+                /* 🧹 লোড-ওয়েট টাইমার + iframe-লিসেনার পরিষ্কার — পরের গেটে বাসি হ্যান্ডলার চলবে না */
+                try { if (inappAdSt.loadWaitTimer) { clearTimeout(inappAdSt.loadWaitTimer); inappAdSt.loadWaitTimer = null; } if (inappAdSt.retryTimer) { clearTimeout(inappAdSt.retryTimer); inappAdSt.retryTimer = null; } } catch(e) {}
+                try { const fr = document.getElementById('inappAdFrame'); if (inappAdSt._onload) { fr.removeEventListener('load', inappAdSt._onload); inappAdSt._onload = null; } } catch(e2) {}
+                inappAdSt.loading = false;
+                inappAdSt.extFallback = false; inappAdSt.ext = false;
+                try {
+                    document.getElementById('inappAdBrowser').style.display = 'none';
+                    document.getElementById('inappAdFrame').src = 'about:blank';
+                } catch(e3) {}
+            }
+            function inappAdCloseClick_() {
+                if (!inappAdSt.active) return;
+                if (!inappAdSt.done) {
+                    /* 🚫 সময়ের আগে ✕ চাপলে বাধা — বাকি সময় জানিয়ে alert + বাটন-শেক */
+                    const s = Math.ceil(Math.max(0, inappAdSt.wait * 1000 - (Date.now() - inappAdSt.t0)) / 1000);
+                    try { const b = document.getElementById('inappAdCloseBtn'); b.className = 'shake'; setTimeout(function() { if (!inappAdSt.done) b.className = ''; }, 500); } catch(e) {}
+                    try { tg.showAlert('⚠️ সময়ের আগে বন্ধ করা যাবে না! আর ' + bnNum(s) + ' সেকেন্ড বিজ্ঞাপন দেখতে হবে — সময় শেষ হলে অটোমেটিক ফাইল পেয়ে যাবেন।'); } catch(e) {}
+                    return;
+                }
+                inappAdFinish_();
+            }
+            let adGateInappOpen = false;  // 🛡️ ওভারলে-চলাকালীন visibility/blur-হ্যান্ডলারের গার্ড
+
             async function openAdLink() {
                 if (gateOpening) return; gateOpening = true;
                 document.getElementById('adClickBtn').style.display = 'none';
                 try {
-                    // 🛡️ লিংক + gate_id সার্ভার থেকেই আসে (র‍্যান্ডম, no-repeat) — ক্লায়েন্টে লিংক বদলানোর সুযোগ নেই
+                    // 🛡️ লিঙ্ক + gate_id সার্ভার থেকেই আসে (র‍্যান্ডম রোটেশন, no-repeat) — ক্লায়েন্টে লিংক বদলানোর সুযোগ নেই
                     const res = await fetch('/api/ad/start', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({initData: INIT_DATA, movieId: String(activeFileId || ''), adult: true})});
                     const g = await res.json();
                     if (!g.ok || !g.link) {
-                        // লিংক পুল খালি/সমস্যা → ইউজার যেন আটকে না থাকে
+                        // লিঙ্ক পুল খালি/সমস্যা → ইউজার যেন আটকে না থাকে
                         gateOpening = false; finishAdRounds(); return;
                     }
                     currentGateId = g.gate_id; lastGateLink = g.link;
                     saveGateLS(g.gate_id, String(activeFileId || ''));  // 🔧 রিলোড-রিকভারি: gate_id সেভ
                     if (g.wait) adSettings.ad_wait = g.wait;
                     if (g.count) adSettings.ad_count = Math.max(1, g.count);
-                    tg.openLink(g.link);
+                    // 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার (Movie Box-এর সেম সিস্টেম): অ্যাড মিনি-অ্যাপের ভিতরেই খুলবে —
+                    // কাউন্টডাউন শেষ হলেই অটোমেটিক autoSendAfterAd() ("Sending File..." + সার্ভার-ভেরিফাই + ডেলিভারি);
+                    // ← ব্যাক চাপলে গেট-বাতিল → আবার "বিজ্ঞাপন খুলুন" বাটন। অ্যাডস আসবে এই বটের নিজের পুল থেকে (র‍্যান্ডম রোটেশন)।
                     adStartTime = Date.now(); adAutoTriggered = false;
-                    // 🛡️ অ্যাড খুলল — থাকার সময় visibility/blur বিকনে সার্ভারে জমা হবে;
-                    //    বাটনের কাউন্টডাউন এখন ওয়াল-ক্লক — PC-তে এক্সটার্নাল ব্রাউজারে অ্যাড খুললেও আর আটকে থাকবে না
                     adAwayMs = 0; adAwayStart = null; adWasHidden = false;
-                    if (adCountdownTimer) clearInterval(adCountdownTimer);
-                    // 📡 মালিকের নতুন অটো-সেন্ড ফ্লো (Movie Box-এর সেম সিস্টেম): কাউন্টডাউনের কোনো বাটন আর নেই।
-                    // ১০ সেকেন্ড পূর্ণ + ইউজার অ্যাড থেকে অ্যাপে ফিরে এলে (hidden→visible) সাথে সাথে "Sending File..." + ফাইল ডেলিভারি।
-                    adCountdownTimer = setInterval(() => {
-                        const remain = Math.max(0, Math.ceil((adSettings.ad_wait * 1000 - (Date.now() - adStartTime)) / 1000));
-                        if (remain <= 0 && adWasHidden && adAwayStart === null) { clearInterval(adCountdownTimer); adCountdownTimer = null; autoSendAfterAd(); }
-                    }, 250);
+                    if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
+                    inappAdOpenUI_(g.link, adSettings.ad_wait, 'generic', function() { autoSendAfterAd(); }, function() {
+                        // ↩️ ব্যাক = গেট-বাতিল — চলমান সার্ভার-গেট abort + মোডাল রিসেট
+                        gateOpening = false; adAutoTriggered = false;
+                        if (currentGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} currentGateId = null; }
+                        clearGateLS();
+                        resetAdModal();
+                    });
                 } catch(e) {
                     gateOpening = false;
                     document.getElementById('adClickBtn').style.display = 'block';
@@ -3721,6 +4072,7 @@ async def web_ui(request: Request):
                     }
                 } else {
                     // ⚠️ আগে ফিরে এসেছে — স্পষ্ট মেসেজ + আবার শুরু থেকে (সব ডিভাইসে কাজ করে)
+                    try { if (typeof inappAdSt !== 'undefined' && inappAdSt.active) inappAdHide_(); } catch(eInapp) {}  // 🆕 ওভারলে-কাউন্টডাউনও বন্ধ — পরে স্টেল কলব্যাক চলবে না
                     const msg = `⚠️ আপনি সময়ের আগেই ফিরে এসেছেন! বিজ্ঞাপন পুরো ${activeWait} সেকেন্ড থাকতে হবে। (${remain}s বাকি ছিল) — আবার অ্যাড খুলে দেখুন।`;
                     if (gateGateId) { wbWatchReset(); } else { resetAdModal(); }
                     vbVibrate('warn');  // 📳 ছোট ভাইব্রেশন — সময় পুরো হয়নি বোঝার জন্য
@@ -3728,18 +4080,24 @@ async def web_ui(request: Request):
                 }
             }
 
+            // 🛡️ ইন-অ্যাপ অ্যাড-ব্রাউজার চালু থাকলে (বাইরের-ব্রাউজার ফলব্যাক ছাড়া) এই away/back-বিকন-ফ্লো থামবে —
+            // অ্যাড তখন মিনি-অ্যাপের ভিতরেই দেখা হচ্ছে, অ্যাপ hidden হয় না; ওভারলের নিজের কাউন্টডাউন-ই ভেরিফাই ডাকে।
+            function inappOverlayDrives() { return (typeof adGateInappOpen !== 'undefined') && adGateInappOpen && (typeof inappAdSt !== 'undefined') && inappAdSt.active && !inappAdSt.ext; }
             document.addEventListener('visibilitychange', function() {
                 if (adStartTime === 0) return;  // অ্যাড ফেজ চলছে না
+                if (inappOverlayDrives()) return;
                 if (document.hidden) { adAwayStart = Date.now(); adWasHidden = true; sendGateBeat('away'); }
                 else { adUserReturned(); }
             });
             // 🖥️ PC-ফিক্স: এক্সটার্নাল ব্রাউজারে অ্যাড খুললে টেলিগ্রাম উইন্ডো hidden হয় না — blur/focus-ই আসল সংকেত।
             window.addEventListener('blur', function() {
                 if (adStartTime === 0) return;
+                if (inappOverlayDrives()) return;
                 if (adAwayStart === null) { adAwayStart = Date.now(); adWasHidden = true; sendGateBeat('away'); }
             });
             window.addEventListener('focus', function() {
                 if (adStartTime === 0) return;
+                if (inappOverlayDrives()) return;
                 if (adAwayStart !== null) { adUserReturned(); }
             });
 
