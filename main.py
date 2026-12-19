@@ -415,6 +415,15 @@ async def watch_wait_get() -> int:
     except Exception: ww = 5
     return ww
 
+async def ad_open_mode_get() -> str:
+    """🧭 অ্যাড খোলার ধরন (অ্যাডমিন-নিয়ন্ত্রিত, মালিকের নির্দেশ):
+    • 'inapp'    = মিনি-অ্যাপের ভিতরেই অ্যাড-ব্রাউজার (ডিফল্ট — Movie Box-এর সেম সিস্টেম)
+    • 'external' = ইউজারের ডিফল্ট ব্রাউজারে অ্যাড (পুরনো ফ্লো)
+    অ্যাডমিন প্যানেলের গেট-সেটিংসে টগল দিয়ে যেকোনো মুহূর্তে বদলানো যায় — সাথে সাথেই সব ইউজারে চালু।"""
+    try: mode = str(await get_setting("ad_open_mode", "inapp") or "inapp").lower()
+    except Exception: mode = "inapp"
+    return mode if mode in ("inapp", "external") else "inapp"
+
 async def pick_link_for_user(uid: int, adult: bool):
     """🎲 সার্ভার-সাইড র‍্যান্ডম লিংক পিক — পুল থেকে র‍্যান্ডম, কিন্তু এই ইউজারের সর্বশেষ
     সার্ভ করা লিংকটা পরপর দুইবার যাবে না। 🔞 এই বট ১৮+ অনলি — সবসময় অ্যাডাল্ট পুল।
@@ -469,8 +478,10 @@ async def ad_gate_start(d: GateStartModel):
             "started_at": now, "away_ms": 0, "away_start": None, "beats": 0,
             "status": "running", "verified_at": None, "consumed_at": None})
         # 📳 ভাইব্রেশন এখন মিনি অ্যাপের ভেতরেই হয় (টাইমার শেষ/ফিরে এলে) — সার্ভার থেকে কোনো মেসেজ যায় না
+        # 🧭 অ্যাড খোলার ধরনও সার্ভার-সাইডেই ঠিক (অ্যাডমিন প্যানেলের টগল): 'inapp' = মিনি-অ্যাপের ভিতরে,
+        #    'external' = ইউজারের ডিফল্ট ব্রাউজার — ক্লায়েন্ট শুধু মানবে, ফাঁকির সুযোগ নেই
         return {"ok": True, "gate_id": str(res.inserted_id), "link": link,
-                "wait": wait_used, "count": ac, "pool": pool_size}
+                "wait": wait_used, "count": ac, "pool": pool_size, "open_mode": await ad_open_mode_get()}
     except Exception as e:
         print(f"ad_gate_start error: {e}")
         return {"ok": False, "msg": "error"}
@@ -633,14 +644,18 @@ async def admin_get_config(auth: bool = Depends(verify_admin)):
     aw, ac = await gate_get_settings()
     ww = await watch_wait_get()
     banners = await get_setting("banners_enabled", False)
+    # 🧭 অ্যাড খোলার ধরন (inapp/external) — প্যানেলের টগলে দেখানোর জন্য
+    open_mode = await ad_open_mode_get()
     return {"ok": True, "adult_links": alinks, "links": [],
-            "ad_wait": aw, "watch_wait": ww, "ad_count": ac, "banners_enabled": bool(banners)}
+            "ad_wait": aw, "watch_wait": ww, "ad_count": ac, "banners_enabled": bool(banners),
+            "ad_open_mode": open_mode}
 
 class AdminConfigModel(BaseModel):
     ad_wait: int | None = None
     watch_wait: int | None = None
     ad_count: int | None = None
     banners_enabled: bool | None = None
+    ad_open_mode: str | None = None  # 🧭 'inapp' | 'external' — অ্যাড কোথায় খুলবে
 
 @app.post("/api/admin/config")
 async def admin_set_config(d: AdminConfigModel, auth: bool = Depends(verify_admin)):
@@ -657,6 +672,11 @@ async def admin_set_config(d: AdminConfigModel, auth: bool = Depends(verify_admi
             await db.settings.update_one({"id": "ad_count"}, {"$set": {"count": v}}, upsert=True)
         if d.banners_enabled is not None:
             await db.settings.update_one({"id": "banners_enabled"}, {"$set": {"status": bool(d.banners_enabled)}}, upsert=True)
+        if d.ad_open_mode is not None:
+            # 🧭 অ্যাড খোলার ধরন — শুধু বৈধ মান নেওয়া হয় (অন্য কিছু এলে চুপচাপ বাদ)
+            mode = str(d.ad_open_mode).lower()
+            if mode in ("inapp", "external"):
+                await db.settings.update_one({"id": "ad_open_mode"}, {"$set": {"value": mode}}, upsert=True)
         return {"ok": True}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
@@ -2095,6 +2115,14 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                         </div>
                         <div class="sub" style="margin-top:8px;">একটা ফাইল পেতে কতটা অ্যাড দেখতে হবে (১–৫)। প্রতিটি রাউন্ডে fresh র‍্যান্ডম লিংক (একই লিংক পরপর দুইবার যায় না)।</div>
                     </div>
+                    <div class="card">
+                        <h3><i class="fa-solid fa-mobile-screen-button" style="color:var(--acc)"></i> অ্যাড খোলার ধরন (ইন-অ্যাপ বনাম ডিফল্ট)</h3>
+                        <div class="row" style="margin-top:10px; justify-content:space-between; align-items:center;">
+                            <label id="openModeLabel" style="font-size:13.5px; font-weight:800; color:#fff;">📱 ইন-অ্যাপে চলবে</label>
+                            <label class="switch"><input type="checkbox" id="openModeToggle" onchange="saveOpenMode(this.checked)"><span class="slider"></span></label>
+                        </div>
+                        <div class="sub" style="margin-top:8px;">🧭 <b>ON (ইন-অ্যাপ)</b> = "বিজ্ঞাপন খুলুন" চাপলে অ্যাড মিনি-অ্যাপের ভিতরেই খুলবে (টপ-বারে Ad ব্যাজ + BD Viral Bot + কাউন্টডাউন — Movie Box-এর সেম সিস্টেম)। <b>OFF (ডিফল্ট)</b> = অ্যাড ইউজারের ডিফল্ট ব্রাউজারে খুলবে (পুরনো ফ্লো — অ্যাপে ফিরে এলেই অটো-ডেলিভারি)। iPhone/Mac/পিসি-তে ইন-অ্যাপ মোডেও অটো ডিফল্ট-ব্রাউজার ফলব্যাক থাকবে (সেখানে iframe ব্লক হয়)। টগলের সাথে সাথেই সব ইউজারে চালু।</div>
+                    </div>
                 </div>
                 <div class="row" style="margin-top:16px;">
                     <button class="btn btn-grad" onclick="saveGate()"><i class="fa-solid fa-floppy-disk"></i> সেটিংস সেভ করুন</button>
@@ -2199,7 +2227,19 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 document.getElementById('adWaitRange').value = d.ad_wait; document.getElementById('adWaitVal').innerText = d.ad_wait + 's';
                 document.getElementById('watchWaitRange').value = (d.watch_wait || 5); document.getElementById('watchWaitVal').innerText = (d.watch_wait || 5) + 's';
                 document.getElementById('adCountRange').value = d.ad_count; document.getElementById('adCountVal').innerText = d.ad_count + 'টি';
+                /* 🧭 অ্যাড খোলার ধরন: ON = ইন-অ্যাপ, OFF = ডিফল্ট ব্রাউজার */
+                document.getElementById('openModeToggle').checked = ((d.ad_open_mode || 'inapp') !== 'external');
+                updateOpenModeLabel();
             } catch(e) {} }
+            function updateOpenModeLabel() {
+                const el = document.getElementById('openModeLabel'); if (!el) return;
+                el.textContent = document.getElementById('openModeToggle').checked ? '📱 ইন-অ্যাপে চলবে' : '🌐 ডিফল্ট ব্রাউজারে চলবে';
+            }
+            async function saveOpenMode(on) {
+                try { const res = await fetch('/api/admin/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ad_open_mode: on ? 'inapp' : 'external'}) });
+                    const d = await res.json(); if (d.ok) { updateOpenModeLabel(); showToast(on ? '📱 অ্যাড এখন ইন-অ্যাপে চলবে — সব ইউজারে চালু' : '🌐 অ্যাড এখন ইউজারের ডিফল্ট ব্রাউজারে চলবে — সব ইউজারে চালু', true); } else { showToast('❌ ব্যর্থ', false); document.getElementById('openModeToggle').checked = !on; }
+                } catch(e) { showToast('❌ এরর', false); document.getElementById('openModeToggle').checked = !on; }
+            }
             function renderPool(elId, links) {
                 const el = document.getElementById(elId);
                 if (!links.length) { el.innerHTML = '<div class="empty">পুল খালি — উপরে লিংক যোগ করুন</div>'; return; }
@@ -3710,23 +3750,30 @@ async def web_ui(request: Request):
                         gateGateId = g.gate_id;
                         try { localStorage.setItem('vb_watch_gate', JSON.stringify({g: gateGateId, m: String(fid || ''), t: Date.now()})); } catch(e) {}
                         gateWaitSec = (typeof g.wait === 'number' && g.wait > 0) ? g.wait : 5;
-                        /* 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার (Movie Box-এর সেম সিস্টেম): Watch Now গেটের লিঙ্কও মিনি-অ্যাপের
-                           ভিতরেই খুলবে — কাউন্টডাউন শেষ হলে অটোমেটিক gateAutoVerify() (সরাসরি ফাইলের পেজ)।
-                           ← ব্যাক চাপলে গেট-রিসেট; iOS/Mac/পিসি-তে অটো বাইরের-ব্রাউজার ফলব্যাক —
-                           সেক্ষেত্রে নিচের adWasHidden/adAwayStart-বিকন হিসাব (gateTimer) আগের মতোই কাজ করবে। */
                         gateStep = 1;
                         adStartTime = Date.now(); adAwayMs = 0; adAwayStart = null; adWasHidden = false;
-                        inappAdOpenUI_(g.link, gateWaitSec, 'generic', function() { gateAutoVerify(); }, function() {
-                            // ↩️ ব্যাক = Watch-গেট বাতিল — চলমান সার্ভার-গেট abort + মোডাল রিসেট
-                            if (gateGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: gateGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} }
-                            wbWatchReset();
-                            closeModal('fileGateModal');
-                        });
+                        if (g.open_mode === 'external') {
+                            /* 🌐 অ্যাডমিন প্যানেলে 'ডিফল্ট ব্রাউজার' সেট — পুরনো ফ্লো: অ্যাড ইউজারের নিজের
+                               ব্রাউজারে খুলবে; সেকেন্ড পূর্ণ + অ্যাপে ফিরে এলেই gateAutoVerify (নিচের
+                               adWasHidden/adAwayStart-বিকন হিসাব আগের মতোই কাজ করবে) */
+                            tg.openLink(g.link);
+                        } else {
+                            /* 📱 ইন-অ্যাপ অ্যাড-ব্রাউজার (Movie Box-এর সেম সিস্টেম, অ্যাডমিনের ডিফল্ট সেটিং):
+                               Watch Now গেটের লিঙ্কও মিনি-অ্যাপের ভিতরেই খুলবে — কাউন্টডাউন শেষ হলে
+                               অটোমেটিক gateAutoVerify() (সরাসরি ফাইলের পেজ)। ← ব্যাক চাপলে গেট-রিসেট;
+                               iOS/Mac/পিসি-তে অটো বাইরের-ব্রাউজার ফলব্যাক — ওভারলে-কাউন্টডাউন তবু চলে। */
+                            inappAdOpenUI_(g.link, gateWaitSec, 'generic', function() { gateAutoVerify(); }, function() {
+                                // ↩️ ব্যাক = Watch-গেট বাতিল — চলমান সার্ভার-গেট abort + মোডাল রিসেট
+                                if (gateGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: gateGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} }
+                                wbWatchReset();
+                                closeModal('fileGateModal');
+                            });
+                        }
                         let left = gateWaitSec;
                         btn.innerText = `⏳ অপেক্ষা করুন ${left}s`;
                         if (gateTimer) clearInterval(gateTimer);
                         const t0 = Date.now();
-                        // ⏱️ ওয়াল-ক্লক কাউন্টডাউন — বাইরের-ব্রাউজার ফলব্যাকে ফিরে এলেও বাটন আটকাবে না
+                        // ⏱️ ওয়াল-ক্লক কাউন্টডাউন — বাইরের-ব্রাউজার (ডিফল্ট মোড/ফলব্যাক) থেকে ফিরে এলেও বাটন আটকাবে না
                         // (ইন-অ্যাপ মোডে adWasHidden আর হয় না — ওভারলে-কলব্যাক-ই gateAutoVerify ডাকে)
                         gateTimer = setInterval(function() {
                             const rem = Math.max(0, Math.ceil((left * 1000 - (Date.now() - t0)) / 1000));
@@ -3979,19 +4026,31 @@ async def web_ui(request: Request):
                     saveGateLS(g.gate_id, String(activeFileId || ''));  // 🔧 রিলোড-রিকভারি: gate_id সেভ
                     if (g.wait) adSettings.ad_wait = g.wait;
                     if (g.count) adSettings.ad_count = Math.max(1, g.count);
-                    // 🆕 ইন-অ্যাপ অ্যাড-ব্রাউজার (Movie Box-এর সেম সিস্টেম): অ্যাড মিনি-অ্যাপের ভিতরেই খুলবে —
-                    // কাউন্টডাউন শেষ হলেই অটোমেটিক autoSendAfterAd() ("Sending File..." + সার্ভার-ভেরিফাই + ডেলিভারি);
-                    // ← ব্যাক চাপলে গেট-বাতিল → আবার "বিজ্ঞাপন খুলুন" বাটন। অ্যাডস আসবে এই বটের নিজের পুল থেকে (র‍্যান্ডম রোটেশন)।
                     adStartTime = Date.now(); adAutoTriggered = false;
                     adAwayMs = 0; adAwayStart = null; adWasHidden = false;
                     if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
-                    inappAdOpenUI_(g.link, adSettings.ad_wait, 'generic', function() { autoSendAfterAd(); }, function() {
-                        // ↩️ ব্যাক = গেট-বাতিল — চলমান সার্ভার-গেট abort + মোডাল রিসেট
-                        gateOpening = false; adAutoTriggered = false;
-                        if (currentGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} currentGateId = null; }
-                        clearGateLS();
-                        resetAdModal();
-                    });
+                    if (g.open_mode === 'external') {
+                        /* 🌐 অ্যাডমিন প্যানেলে 'ডিফল্ট ব্রাউজার' সেট — পুরনো ফ্লো: অ্যাড ইউজারের নিজের
+                           ব্রাউজারে খুলবে; ১০ সেকেন্ড পূর্ণ + অ্যাপে ফিরে এলে (hidden→visible) অটোমেটিক
+                           "Sending File..." + সার্ভার-ভেরিফাই + ডেলিভারি (কোনো বাটন-চাপ লাগবে না) */
+                        tg.openLink(g.link);
+                        adCountdownTimer = setInterval(() => {
+                            const remain = Math.max(0, Math.ceil((adSettings.ad_wait * 1000 - (Date.now() - adStartTime)) / 1000));
+                            if (remain <= 0 && adWasHidden && adAwayStart === null) { clearInterval(adCountdownTimer); adCountdownTimer = null; autoSendAfterAd(); }
+                        }, 250);
+                    } else {
+                        /* 📱 ইন-অ্যাপ অ্যাড-ব্রাউজার (Movie Box-এর সেম সিস্টেম, অ্যাডমিনের ডিফল্ট সেটিং):
+                           অ্যাড মিনি-অ্যাপের ভিতরেই খুলবে — কাউন্টডাউন শেষ হলেই অটোমেটিক autoSendAfterAd()
+                           ("Sending File..." + সার্ভার-ভেরিফাই + ডেলিভারি); ← ব্যাক চাপলে গেট-বাতিল →
+                           আবার "বিজ্ঞাপন খুলুন" বাটন। অ্যাডস আসবে এই বটের নিজের পুল থেকে (র‍্যান্ডম রোটেশন)। */
+                        inappAdOpenUI_(g.link, adSettings.ad_wait, 'generic', function() { autoSendAfterAd(); }, function() {
+                            // ↩️ ব্যাক = গেট-বাতিল — চলমান সার্ভার-গেট abort + মোডাল রিসেট
+                            gateOpening = false; adAutoTriggered = false;
+                            if (currentGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} currentGateId = null; }
+                            clearGateLS();
+                            resetAdModal();
+                        });
+                    }
                 } catch(e) {
                     gateOpening = false;
                     document.getElementById('adClickBtn').style.display = 'block';
