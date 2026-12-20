@@ -2818,16 +2818,20 @@ async def web_ui(request: Request):
             body.oled-mode .movie-card { background: #000; }
             .movie-card:active { transform: scale(0.98); }
             
-            /* Static Beautiful Gradient Border */
+            /* Static Border (ডার্ক — মালিকের নির্দেশ): আগের লাল-কমলা গ্রেডিয়েন্ট স্ট্রিপ বাদ —
+               এখন "আরো ভিডিও দেখুন" কার্ডের মতোই শান্ত ডার্ক বর্ডার */
             .movie-card::before {
                 content: "";
                 position: absolute;
                 inset: -3px; /* Border thickness */
                 z-index: -1;
-                /* Theme matching Gradient (Red to Orange to Purple) */
-                background: linear-gradient(45deg, #ff416c, #ff4b2b, #ff8c00, #b91c1c);
+                background: #1e293b;
                 border-radius: 18px; /* Slightly larger than card radius */
             }
+            /* 🎬 কার্ডের নিচের তথ্য-অংশ (টাইটেল + ভিউ/লাইক স্ট্যাটস) — সাজেশন কার্ডের সেম ডার্ক ডিজাইন:
+               ডার্ক ব্যাকগ্রাউন্ডে সাদা টাইটেল + কমলা স্ট্যাটস (মালিকের নির্দেশ — কমলা-লাল রং বাদ) */
+            .movie-info { background: #0f172a; padding: 10px 10px 8px; }
+            body.oled-mode .movie-info { background: #000; }
 
             .movie-card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
             .movie-overlay { position: absolute; bottom: 0; left: 0; width: 100%; background: linear-gradient(to top, rgba(0,0,0,0.95) 0%, transparent 100%); padding: 40px 10px 10px 10px; }
@@ -3798,11 +3802,15 @@ async def web_ui(request: Request):
             
             // শেয়ার ডিপ-লিংক: t.me/<bot>?startapp=<movieId> খুললেই আগে "ফাইলটি প্রস্তুত!" Watch-গেট —
             // Watch Now → অ্যাড (প্যানেল-সেট সেকেন্ড, ডিফল্ট ৫) → ফিরে এসেই ফোন ভাইব্রেট → "ফাইলটি দেখুন" চাপলেই মুভির পেজ
-            function openDetailById(mid) {
+            // ডিপ-লিংক (viaDeepLink=true — ব্রডকাস্ট/শেয়ার লিংক থেকে): আগে "ফাইলটি প্রস্তুত!" Watch-গেট —
+            // Watch Now → অ্যাড (প্যানেল-সেট সেকেন্ড, ডিফল্ট ৫) → ফিরে এসেই ফোন ভাইব্রেট → "ফাইলটি দেখুন" চাপলেই মুভির পেজ।
+            // 🔧 ওয়েব-অ্যাপের ভিতরে (সাজেশন কার্ড ইত্যাদি — viaDeepLink ছাড়া) গেট আসবে না — সরাসরি পোস্টের পেজে (মালিকের নির্দেশ)।
+            function openDetailById(mid, viaDeepLink) {
                 fetch('/api/movie/' + mid + '?uid=' + uid).then(function(r){ return r.json(); }).then(function(res) {
                     if(!res || !res.ok || !res.movie) { tg.showAlert('😢 মুভিটা খুঁজে পাওয়া যায়নি! হোম পেজে খুঁজে দেখো।'); return; }
                     currentViewMovies = [res.movie];
-                    showFileGate(res.movie);  // 🎬 আগে Watch Now গেট — ভেরিফাই হলেই মুভির পেজ (gateNextStep)
+                    if (viaDeepLink) { showFileGate(res.movie); }  // 🎬 শুধু ব্রডকাস্ট/শেয়ার ডিপ-লিংকে Watch Now গেট
+                    else { openDetail(0, 'suggest'); }             // ⚡ অ্যাপের ভিতরে → সাথে সাথেই পোস্টের পেজ
                 }).catch(function(e) {});
             }
             function shareCurrentMovie() {
@@ -4234,12 +4242,15 @@ async def web_ui(request: Request):
                 inappAdStartCountdown_();
             }
             function inappAdUseExternal_() {
-                /* 🌐 কোথায় অ্যাড খুলবে — 'auto': Android মোবাইল → মিনি-ব্রাউজার (ওভারলে iframe);
-                   iPhone/iPad/Mac আর পিসি/ল্যাপটপ (ios/macos/tdesktop/web) → বাইরের ব্রাউজার —
-                   সিস্টেম-ব্রাউজারে অ্যাড-নেটওয়ার্ক প্রপারলি চলে (iframe-এর XFO/কুকি-ব্লক নেই) */
+                /* 🌐 কোথায় অ্যাড খুলবে — 'auto': Android মোবাইল ও PC/ডেস্কটপ (tdesktop/web) →
+                   মিনি-ব্রাউজার (ওভারলে iframe — অ্যাপের ভিতরেই অ্যাড);
+                   🔧 ডেস্কটপ আর বাইরের ব্রাউজারে যেত না — tg.openLink বারবার "Open this link?"
+                   কনফার্ম-পপআপ দেখাত (মালিকের নির্দেশে বাদ)। iframe-এ অ্যাড-পেজ না চললে ওভারলের
+                   নিজের "ব্রাউজারে খুলুন" ফলব্যাক বাটন আসে — তখনই শুধু ইউজারের ইচ্ছায় বাইরে যাবে।
+                   শুধু iPhone/iPad/Mac (ios/macos) → বাইরের ব্রাউজার (ওভারলে-iframe iOS-এ ঠিকমতো চলে না)। */
                 try {
                     const p = String((typeof tg !== 'undefined' && tg.platform) || '').toLowerCase();
-                    if (p === 'ios' || p === 'macos' || p === 'tdesktop' || p === 'web') return true;
+                    if (p === 'ios' || p === 'macos') return true;
                 } catch(e) {}
                 return false;
             }
@@ -4485,11 +4496,19 @@ async def web_ui(request: Request):
                         if (adRound >= adSettings.ad_count) {
                             finishAdRounds();  // → sendFileRequest: ফাইল ডেলিভারি + অটো-রিডাইরেক্ট + ক্লোজ
                         } else {
-                            // 🔗 অ্যাড-চেইন (Gopon Ghor-এর সেম ফ্লো): এক অ্যাড শেষ হতেই পরের অ্যাড
-                            // আপনি-আপনি খুলে যায় — কোনো ৩-সেকেন্ড অপেক্ষা নেই (অ্যাডের নিজের কাউন্টডাউনই আছে),
-                            // খোলার আগে শুধু ছোট "Preparing Premium Ad..." স্প্ল্যাশ। সব রাউন্ড শেষ হলেই ফাইল।
+                            /* 🔙 আগের ফ্লো (ধাপে ধাপে — মালিকের নির্দেশ, সেম টু সেম): ধাপ ১ শেষ →
+                               "বিজ্ঞাপন খুলুন" বাটন আবার ফিরে আসবে, উপরে "বিজ্ঞাপন স্টেপ: 2 / 2" দেখাবে →
+                               ইউজার চেপে পরের অ্যাড দেখবে → সব ধাপ শেষ হলেই ফাইল সেন্ডিং হয়ে যাবে।
+                               (অটো-চেইন বাদ — আগের মতো ম্যানুয়াল ধাপ।) */
                             hideSending();
-                            openAdLink();
+                            adStartTime = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false;
+                            adAutoTriggered = false; adBuzzDone = false;
+                            if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
+                            updateAdProgress();  // 📺 "বিজ্ঞাপন স্টেপ: 2 / 2"
+                            let ab = document.getElementById('adClickBtn');
+                            ab.innerText = 'বিজ্ঞাপন খুলুন (' + (adRound + 1) + '/' + adSettings.ad_count + ')';
+                            ab.style.display = 'block';
+                            document.getElementById('adModal').style.display = 'flex';
                         }
                     } else {
                         hideSending();
@@ -4606,18 +4625,23 @@ async def web_ui(request: Request):
                         hideSending(); closeModal('detailModal'); showStartPrompt();
                     } else if (data.gate_required) {
                         /* 🛡️ ভেরিফাইড গেট নেই — কিন্তু ইউজার অ্যাড দেখে ফেলেছিল (গেট ফ্লো থেকে এসেছে) আর
-                           সার্ভারে অন্তত ১টা ভেরিফাইড গেট আছে (have > 0) → আর লিঙ্ক-বাটন দেখানো হবে না!
-                           ⏳ "অপেক্ষা করুন" স্প্ল্যাশ দিয়ে বাকি রাউন্ডগুলো আপনি-আপনি খুলে যাবে (Gopon Ghor-এর
-                           সেম ফ্লো) — দ্বিতীয় ধাপ শেষ হলেই ফাইল আরামসে চলে আসবে। have == 0 হলেই শুধু
-                           সাধারণ অ্যাড-মোডাল (ইউজার এখনো কোনো অ্যাড দেখেনি — দেখানোই ঠিক)। */
+                           সার্ভারে অন্তত ১টা ভেরিফাইড গেট আছে (have > 0) → শুরু থেকে ফিরে যায় না!
+                           যতগুলো ভেরিফাই হয়েছে সেটাই গোনা হবে — বাকি ধাপের "বিজ্ঞাপন খুলুন" বাটন
+                           ফিরে আসবে (আগের ফ্লোর ধাপে-ধাপে সিস্টেম); বাকি ধাপ শেষ হলেই ফাইল।
+                           have == 0 হলে সাধারণ অ্যাড-মোডাল (ইউজার এখনো কোনো অ্যাড দেখেনি — দেখানোই ঠিক)। */
                         hideSending(); closeModal('detailModal');
                         let haveN = (typeof data.have === 'number') ? data.have : 0;
                         let needN = (typeof data.need === 'number') ? data.need : adSettings.ad_count;
                         if (fromGate && haveN > 0) {
                             adRound = Math.max(0, haveN);  // ✅ যতগুলো ভেরিফাই হয়েছে সেটাই গোনা — ওভারহেড নেই
                             adSettings.ad_count = Math.max(1, needN);
-                            gateOpening = false; adAutoTriggered = false;
-                            showChainSplash(1, '⏳ অপেক্ষা করুন — বাকি বিজ্ঞাপন প্রস্তুত হচ্ছে… (' + (adRound + 1) + '/' + adSettings.ad_count + ')', false, function() { openAdLink(); });
+                            gateOpening = false; adAutoTriggered = false; adBuzzDone = false; adStartTime = 0;
+                            if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
+                            updateAdProgress();  // 📺 বাকি ধাপ দেখাবে
+                            let ab = document.getElementById('adClickBtn');
+                            ab.innerText = 'বিজ্ঞাপন খুলুন (' + (adRound + 1) + '/' + adSettings.ad_count + ')';
+                            ab.style.display = 'block';
+                            document.getElementById('adModal').style.display = 'flex';
                         } else {
                             resetAdModal();
                             document.getElementById('adModal').style.display = 'flex';
@@ -4719,7 +4743,7 @@ async def web_ui(request: Request):
             // শেয়ার ডিপ-লিংক সাপোর্ট: ?startapp=<movieId> দিয়ে অ্যাপ খুললে সরাসরি ওই মুভির ডাউনলোড পেজ
             try {
                 let startPayload = tg.initDataUnsafe && tg.initDataUnsafe.start_param ? String(tg.initDataUnsafe.start_param).trim() : '';
-                if(startPayload && /^[0-9a-fA-F]{24}$/.test(startPayload)) { setTimeout(function(){ openDetailById(startPayload); }, 900); }
+                if(startPayload && /^[0-9a-fA-F]{24}$/.test(startPayload)) { setTimeout(function(){ openDetailById(startPayload, true); }, 900); }  // 🎬 ডিপ-লিংক = Watch-গেটসহ (ব্রডকাস্ট/শেয়ার)
             } catch(e) {}
         </script>
     </body></html>'''
