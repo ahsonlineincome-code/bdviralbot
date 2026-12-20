@@ -2857,29 +2857,15 @@ async def web_ui(request: Request):
                 gap: 3px;
             }
             .adult-lock-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); display: flex; align-items: center; justify-content: center; color: #f59e0b; font-size: 40px; z-index: 5; }
-            /* ═══ 🖐️ Gopon Ghor-স্টাইল অ্যানিমেটেড ফ্লোটিং মেনু (ড্র্যাগযোগ্য + কালার অ্যানিমেশন) ═══
-               একটাই অ্যারো-বাটন: কমলা→লাল→গোলাপি গ্রেডিয়েন্ট ঘোরে (color animation), গ্লো-পালস করে,
-               চেপে ধরে স্ক্রিনের যেকোনো জায়গায় সরানো যায়; ক্লিক করলে 18+ চ্যানেল + মেইন চ্যানেলের
-               লিঙ্কগুলো স্লাইড-আপ অ্যানিমেশনে বেরিয়ে আসে (পুরনো দুটো স্থির ফ্লোটিং বাটন বাদ)। */
-            .float-menu { position: fixed; right: 15px; bottom: 100px; z-index: 500; display: flex; flex-direction: column; align-items: flex-end; touch-action: none; user-select: none; -webkit-user-select: none; }
-            .float-main { width: 56px; height: 56px; border-radius: 50%; border: 2px solid rgba(255,255,255,.85); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 22px; color: #fff; background: linear-gradient(120deg, #f59e0b, #ef4444, #ec4899, #f59e0b); background-size: 300% 300%; animation: floatColorFlow 3.5s linear infinite, floatGlow 2s ease-in-out infinite; box-shadow: 0 6px 20px rgba(239,68,68,.5); padding: 0; transition: opacity .4s ease, filter .4s ease, transform .3s cubic-bezier(.2,1.6,.4,1); }
-            /* 🌙 অটো-হাইড (Gopon Ghor-এর সেম): ২ সেকেন্ড কোনো টাচ না পেলে নিজে নিজে ঝাপসা হয়ে ছোট হয়ে যায় —
-               গ্রেডিয়েন্ট-রঙ টিকে থাকে, শুধু ম্লান + ব্লার; আবার টাচ করলে সাথে সাথে জেগে ওঠে */
-            .float-menu.fm-idle .float-main { opacity: .32; filter: blur(1.6px) saturate(.75); transform: scale(.76); }
-            .float-menu.fm-idle.open .float-main { opacity: 1; filter: none; transform: none; }
-            @keyframes floatColorFlow { 0% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
-            @keyframes floatGlow { 0%,100% { box-shadow: 0 6px 20px rgba(239,68,68,.5); } 50% { box-shadow: 0 6px 30px rgba(245,158,11,.85); } }
-            .float-menu.dragging { transition: none !important; }
-            .float-menu.dragging .float-main { transform: scale(1.1); }
-            .float-items { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; margin-bottom: 10px; opacity: 0; visibility: hidden; transform: translateY(12px) scale(.92); transition: opacity .25s ease, transform .28s cubic-bezier(.2,1.6,.4,1), visibility .25s; }
-            .float-menu.open .float-items { opacity: 1; visibility: visible; transform: translateY(0) scale(1); }
-            .float-item { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 24px; background: #0f172a; border: 1.5px solid rgba(245,158,11,.55); color: #fbbf24; font-size: 13px; font-weight: 800; text-decoration: none; box-shadow: 0 6px 18px rgba(0,0,0,.55); animation: floatItemIn .25s ease both; }
-            body.oled-mode .float-item { background: #050505; }
-            .float-item.fi-18 { animation-delay: .04s; border-color: rgba(239,68,68,.6); color: #f87171; }
-            .float-item.fi-main { animation-delay: .08s; }
-            @keyframes floatItemIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-            .float-item .fi-badge { min-width: 26px; height: 26px; border-radius: 50%; background: linear-gradient(45deg, #ef4444, #b91c1c); color: #fff; font-size: 10.5px; font-weight: 900; display: flex; align-items: center; justify-content: center; }
-            .float-item .fi-badge.fi-b2 { background: linear-gradient(45deg, #24A1DE, #1b7ba8); }
+            /* ═══ 🎯 কর্নারের ছোট চ্যানেল বাটন (আগের সিস্টেম — ফিরিয়ে আনা হয়েছে) ═══
+               দুটো ছোট স্থির বাটন ডান কর্নারে: 🔴 18+ চ্যানেল + 🚀 মেইন চ্যানেল —
+               (Gopon Ghor-স্টাইল ড্র্যাগযোগ্য ফ্লোটিং মেনু বাদ — মালিকের নির্দেশ), সাইজ আরো ছোট। */
+            .corner-fabs { position: fixed; right: 10px; bottom: 84px; z-index: 500; display: flex; flex-direction: column; gap: 8px; }
+            .corner-fab { width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 14px; text-decoration: none; cursor: pointer; box-shadow: 0 3px 10px rgba(0,0,0,.5); border: 1.5px solid rgba(255,255,255,.28); transition: transform .2s; }
+            .corner-fab:active { transform: scale(.9); }
+            .corner-fab.fab-18 { background: linear-gradient(45deg, #ef4444, #b91c1c); }
+            .corner-fab.fab-main { background: linear-gradient(45deg, #24A1DE, #1b7ba8); }
+            body.oled-mode .corner-fab { border-color: rgba(255,255,255,.16); }
             /* ═══ Gopon Ghor-স্টাইল নতুন ফিচারের CSS (চিপ-রো, 👉 হাত, আনলক টাইমার, সাজেশন, অ্যাড-চেইন) ═══ */
             .act-chips-row { display: flex; align-items: center; gap: 8px; margin: 4px 0 18px; position: relative; flex-wrap: wrap; }
             .act-chip { flex: 1; min-width: 90px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 11px 10px; border-radius: 12px; font-size: 13.5px; font-weight: 800; border: 1px solid #334155; background: #0f172a; color: #cbd5e1; cursor: pointer; }
@@ -3265,15 +3251,10 @@ async def web_ui(request: Request):
             </div>
         </div>
 
-        <!-- 🖐️ Gopon Ghor-স্টাইল অ্যানিমেটেড ফ্লোটিং মেনু: কমলা-লাল রঙ ঘোরে (কালার অ্যানিমেশন),
-             চেপে ধরে স্ক্রিনের যেকোনো জায়গায় সরানো যায় (ড্র্যাগ), অ্যারো-বাটনে ক্লিক করলে
-             18+ চ্যানেল + মেইন চ্যানেলের লিঙ্ক অ্যানিমেট হয়ে বেরিয়ে আসে -->
-        <div class="float-menu" id="floatMenu">
-            <div class="float-items" id="floatItems">
-                <a class="float-item fi-18" href="https://t.me/+W5V9-mn08jMyYTE1" target="_blank"><span class="fi-badge">18+</span> 🔴 18+ চ্যানেল</a>
-                <a class="float-item fi-main" href="https://t.me/addlist/MwbWNafSFK4yZjhl" target="_blank"><span class="fi-badge fi-b2">TG</span> 🚀 মেইন চ্যানেল</a>
-            </div>
-            <button class="float-main" id="floatMain" aria-label="শেয়ার ও চ্যানেল মেনু"><i class="fa-solid fa-share-nodes" id="fmShareIcon"></i></button>
+        <!-- 🎯 কর্নারের ছোট চ্যানেল বাটন (আগের সিস্টেম): দুটো ছোট স্থির বাটন — 🔴 18+ চ্যানেল + 🚀 মেইন চ্যানেল -->
+        <div class="corner-fabs">
+            <a class="corner-fab fab-18" href="https://t.me/+W5V9-mn08jMyYTE1" target="_blank" aria-label="18+ চ্যানেল">🔴</a>
+            <a class="corner-fab fab-main" href="https://t.me/addlist/MwbWNafSFK4yZjhl" target="_blank" aria-label="মেইন চ্যানেল">🚀</a>
         </div>
 
         <div class="bottom-nav">
@@ -4689,82 +4670,7 @@ async def web_ui(request: Request):
             const successOfferBtn = document.getElementById('successOfferBtn');
             if(successOfferBtn && !(ADULT_DIRECT_LINKS && ADULT_DIRECT_LINKS.length)) successOfferBtn.style.display = 'none';
             renderSponsorBtns();
-            /* ═══ 🖐️ অ্যানিমেটেড ফ্লোটিং শেয়ার-মেনু (Gopon Ghor-এর সেম সিস্টেম) ═══
-               • শেয়ার আইকনের গ্রেডিয়েন্ট বাটন — চেপে ধরে এক জায়গা থেকে আরেক জায়গায় সরানো যায় (টাচ + মাউস)।
-               • 🔒 ড্র্যাগ-বর্ডার: বটের নামের হেডারের নিচের বর্ডার থেকে নিচের মেনু-বারের উপর পর্যন্ত —
-                 এই বর্ডারের ভিতরেই শুধু সরানো যাবে, অ্যাপের বাইরে/হেডারের উপরে উঠতে পারবে না।
-               • 🌙 অটো-হাইড: স্ক্রিনে ২ সেকেন্ড কোনো টাচ না পেলে নিজে নিজে ঝাপসা (ব্লার+ম্লান+ছোট) হয়ে যায়;
-                 মেনু খোলা অবস্থায় বাইরে টাচ করলে সাথে সাথেই হাইড — বাটনে টাচ করলে আবার জেগে ওঠে।
-               • ট্যাপ (না সরালে) = মেনু খোলা/বন্ধ — 18+ চ্যানেল + মেইন চ্যানেল লিঙ্ক স্লাইড-আপ অ্যানিমেশনে আসে।
-               • রঙ-অ্যানিমেশন CSS-এই চলে (floatColorFlow) — কমলা→লাল→গোলাপি গ্রেডিয়েন্ট ঘোরে। */
-            (function() {
-                let menu = document.getElementById('floatMenu');
-                let main = document.getElementById('floatMain');
-                if (!menu || !main) return;
-                let key = 'vbFloatPos_menu';
-                function bounds() {  // 🔒 ড্র্যাগ-বর্ডার: হেডারের (বটের নাম) নিচের বর্ডার থেকে নিচের মেনু-বারের উপর পর্যন্ত
-                    let w = main.offsetWidth || 56;
-                    let hdr = document.querySelector('header');
-                    let nav = document.querySelector('.bottom-nav');
-                    let minY = (hdr ? hdr.getBoundingClientRect().bottom : 0) + 8;
-                    let maxY = nav ? (window.innerHeight - nav.offsetHeight - w - 8) : (window.innerHeight - w - 8);
-                    if (maxY < minY) maxY = minY;
-                    return { minL: 8, maxL: window.innerWidth - w - 8, minY: minY, maxY: maxY };
-                }
-                function clampPos() {  // সেভ করা পজিশনও বর্ডারের ভিতরে আনা হয় — বাইরে বসে থাকতে পারে না
-                    let b = bounds(); let r = menu.getBoundingClientRect();
-                    menu.style.left = Math.max(b.minL, Math.min(b.maxL, r.left)) + 'px';
-                    menu.style.top = Math.max(b.minY, Math.min(b.maxY, r.top)) + 'px';
-                    menu.style.right = 'auto'; menu.style.bottom = 'auto';
-                }
-                try {
-                    let saved = JSON.parse(localStorage.getItem(key) || 'null');
-                    if (saved && saved.left != null) { menu.style.left = saved.left; menu.style.top = saved.top; menu.style.right = 'auto'; menu.style.bottom = 'auto'; }
-                } catch(e) {}
-                clampPos();  // 🔒 পুরনো সেভ বর্ডারের বাইরে থাকলেও এখন ভিতরে এসে বসবে
-                let sx = 0, sy = 0, ox = 0, oy = 0, moved = false, drag = false;
-                function pos(e) { return (e.touches && e.touches[0]) ? e.touches[0] : e; }
-                function down(e) { let p = pos(e); sx = p.clientX; sy = p.clientY; let r = menu.getBoundingClientRect(); ox = r.left; oy = r.top; moved = false; drag = true; wake(); }
-                function move(e) {
-                    if (!drag) return;
-                    let p = pos(e);
-                    let dx = p.clientX - sx, dy = p.clientY - sy;
-                    if (!moved && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) { moved = true; menu.classList.add('dragging'); menu.classList.remove('open'); menu.classList.remove('fm-idle'); }
-                    if (!moved) return;
-                    try { e.preventDefault(); } catch(e2) {}
-                    let b = bounds();  // 🔒 প্রতি মুভেই বর্ডারে আটকে দেওয়া
-                    menu.style.left = Math.max(b.minL, Math.min(b.maxL, ox + dx)) + 'px';
-                    menu.style.top = Math.max(b.minY, Math.min(b.maxY, oy + dy)) + 'px';
-                    menu.style.right = 'auto'; menu.style.bottom = 'auto';
-                }
-                function up() {
-                    if (!drag) return; drag = false;
-                    menu.classList.remove('dragging');
-                    if (moved) {
-                        try { localStorage.setItem(key, JSON.stringify({ left: menu.style.left, top: menu.style.top })); } catch(e2) {}
-                        // ড্র্যাগ শেষে একবারের জন্য ক্লিক বাতিল — নাহলে সরানো মাত্রই মেনু খুলে যেত
-                        main.addEventListener('click', function kill(ev) { ev.preventDefault(); ev.stopPropagation(); main.removeEventListener('click', kill); }, true);
-                    }
-                    wake();  // 🌙 ড্র্যাগ শেষে আবার ২ সেকেন্ড গুনে হাইড হবে
-                }
-                main.addEventListener('touchstart', down, { passive: true });
-                menu.addEventListener('touchmove', move, { passive: false });
-                menu.addEventListener('touchend', up);
-                menu.addEventListener('touchcancel', up);
-                main.addEventListener('mousedown', down);
-                window.addEventListener('mousemove', move);
-                window.addEventListener('mouseup', up);
-                main.addEventListener('click', function(ev) { ev.stopPropagation(); wake(); menu.classList.toggle('open'); });
-                document.addEventListener('click', function(ev) { if (menu.classList.contains('open') && !menu.contains(ev.target)) menu.classList.remove('open'); });
-                // 🌙 অটো-হাইড সিস্টেম: শেষ টাচের ২ সেকেন্ড পর ঝাপসা হয়ে হাইড
-                let idleTimer = null;
-                function wake() { menu.classList.remove('fm-idle'); if (idleTimer) clearTimeout(idleTimer); idleTimer = setTimeout(function() { menu.classList.remove('open'); menu.classList.add('fm-idle'); }, 2000); }
-                // স্ক্রিনের অন্য কোথাও টাচ করলে: খোলা মেনু সাথে সাথেই হাইড + টাইমার রিসেট (মেনুর নিজের টাচ বাদে)
-                document.addEventListener('touchstart', function(ev) { if (!menu.contains(ev.target)) { menu.classList.remove('open'); wake(); } }, { passive: true });
-                document.addEventListener('mousedown', function(ev) { if (!menu.contains(ev.target)) { menu.classList.remove('open'); wake(); } }, true);
-                window.addEventListener('resize', clampPos);  // 📱 স্ক্রিন ঘোরালেও বর্ডারের ভিতরেই থাকবে
-                wake();
-            })();
+            // (Gopon Ghor-স্টাইল ড্র্যাগযোগ্য ফ্লোটিং মেনু বাদ — মালিকের নির্দেশ; কর্নারের ছোট বাটনগুলো স্থির <a> লিঙ্ক, আলাদা JS লাগে না)
             fetchUserInfo(); loadHomeMovies(1); loadFavorites(); loadTrending();
             // 🎬 সিরিজ পেজিনেশন + গেট সেটিংস (অ্যাডমিন প্যানেল/কমান্ড থেকে সেট করলেই সব ইউজারের কাছে চলে আসে)
             (async function() { try { const res = await fetch('/api/settings/public'); const s = await res.json(); if (s && s.ok) { adSettings.series_per_page = Math.max(1, s.series_per_page || 10); if (s.ad_wait) adSettings.ad_wait = s.ad_wait; if (s.ad_count) adSettings.ad_count = s.ad_count; if (s.ad_gap != null) adSettings.ad_gap = s.ad_gap; } } catch(e) {} })();
