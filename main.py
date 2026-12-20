@@ -270,8 +270,10 @@ DEFAULT_WATCH_WAIT = 5  # 🎬 Watch Now গেটের আলাদা সে�
 DEFAULT_UNLOCK_HOURS = 24.0
 # 🔥 ডিটেইলস পপ-আপের নিচে "আরো ভিডিও দেখুন" সাজেশন কতগুলো দেখানো হবে (১০–১০০; ডিফল্ট ৬০)
 DEFAULT_SUGGEST_COUNT = 60
-# ⏱️ অ্যাড-চেইন গ্যাপ: একটি অ্যাড শেষ হয়ে পরের অ্যাড খোলার আগে কত সেকেন্ড অপেক্ষা (ডিফল্ট ৩ — Gopon Ghor-এর সেম ফ্লো)
-DEFAULT_AD_GAP = 3
+# ⏱️ অ্যাড-চেইন গ্যাপ: একটি অ্যাড শেষ হয়ে পরের অ্যাড খোলার আগে কত সেকেন্ড অপেক্ষা।
+# ডিফল্ট ০ = একটানা (মালিকের নির্দেশ: অ্যাডের নিজের কাউন্টডাউন আছে — আলাদা ৩-সেকেন্ড অপেক্ষা দরকার নেই;
+# এক অ্যাড শেষ হতেই পরেরটা, সব শেষ হলেই ফাইল)। প্যানেল/কমান্ড থেকে ০–১০ সেকেন্ড করা যায়।
+DEFAULT_AD_GAP = 0
 
 async def init_db():
     await db.movies.create_index([("title", "text")])
@@ -661,7 +663,7 @@ async def admin_get_config(auth: bool = Depends(verify_admin)):
     ag = await get_setting("ad_gap", DEFAULT_AD_GAP)
     try: sc = max(10, min(100, int(sc or DEFAULT_SUGGEST_COUNT)))
     except Exception: sc = DEFAULT_SUGGEST_COUNT
-    try: ag = max(1, min(10, int(ag or DEFAULT_AD_GAP)))
+    try: ag = max(0, min(10, int(ag if ag is not None else DEFAULT_AD_GAP)))
     except Exception: ag = DEFAULT_AD_GAP
     return {"ok": True, "adult_links": alinks, "links": [],
             "ad_wait": aw, "watch_wait": ww, "ad_count": ac, "banners_enabled": bool(banners),
@@ -707,8 +709,8 @@ async def admin_set_config(d: AdminConfigModel, auth: bool = Depends(verify_admi
             v = max(10, min(100, int(d.suggest_count)))
             await db.settings.update_one({"id": "suggest_count"}, {"$set": {"value": v}}, upsert=True)
         if d.ad_gap is not None:
-            # ⏱️ একটি অ্যাড শেষ হয়ে পরের অ্যাড খোলার আগে কত সেকেন্ড অপেক্ষা (১–১০, ডিফল্ট ৩)
-            v = max(1, min(10, int(d.ad_gap)))
+            # ⏱️ একটি অ্যাড শেষ হয়ে পরের অ্যাড খোলার আগে কত সেকেন্ড অপেক্ষা (০–১০; ০ = একটানা — ডিফল্ট)
+            v = max(0, min(10, int(d.ad_gap)))
             await db.settings.update_one({"id": "ad_gap"}, {"$set": {"value": v}}, upsert=True)
         return {"ok": True}
     except Exception as e:
@@ -1125,16 +1127,19 @@ async def set_suggest_count_cmd(m: types.Message):
 
 @dp.message(Command("setadgap"))
 async def set_ad_gap_cmd(m: types.Message):
-    """⏱️ অ্যাড-চেইন গ্যাপ: একটি অ্যাড শেষ হয়ে পরের অ্যাড অটো-খোলার আগে কত সেকেন্ড অপেক্ষা (১–১০, ডিফল্ট ৩)।
-    Gopon Ghor-এর ফ্লো: এক অ্যাড শেষ → ৩ সেকেন্ড কাউন্টডাউন → পরের অ্যাড আপনি-আপনি খুলে যায়।"""
+    """⏱️ অ্যাড-চেইন গ্যাপ: একটি অ্যাড শেষ হয়ে পরের অ্যাড অটো-খোলার আগে কত সেকেন্ড অপেক্ষা (০–১০; ০ = একটানা, ডিফল্ট)।
+    মালিকের নির্দেশ: অ্যাডের নিজের কাউন্টডাউন আছে — এক অ্যাড শেষ হতেই পরেরটা, সব শেষ হলেই ফাইল।"""
     if m.from_user.id not in admin_cache: return
     try:
         v = int(m.text.split()[1])
-        if not (1 <= v <= 10):
-            await m.answer("⚠️ ১ থেকে ১০ সেকেন্ডের মধ্যে দাও।", parse_mode="HTML"); return
+        if not (0 <= v <= 10):
+            await m.answer("⚠️ ০ থেকে ১০ সেকেন্ডের মধ্যে দাও (০ = একটানা — কোনো অপেক্ষা নেই)।", parse_mode="HTML"); return
         await db.settings.update_one({"id": "ad_gap"}, {"$set": {"value": v}}, upsert=True)
-        await m.answer(f"✅ অ্যাড-চেইন গ্যাপ <b>{v} সেকেন্ড</b> সেট হয়েছে। এখন একটি অ্যাড দেখা শেষ হলে \"পরের অ্যাড প্রস্তুত হচ্ছে…\" স্ক্রিনে <b>{v} সেকেন্ড</b> কাউন্টডাউন দেখিয়ে পরের অ্যাড আপনি-আপনি খুলে যাবে (Gopon Ghor-এর সেম ফ্লো)।", parse_mode="HTML")
-    except: await m.answer("⚠️ /setadgap 3  —  (১–১০ সেকেন্ড)", parse_mode="HTML")
+        if v == 0:
+            await m.answer("✅ অ্যাড-চেইন এখন <b>একটানা</b> — একটি অ্যাড দেখা শেষ হতেই পরের অ্যাড আপনি-আপনি খুলে যাবে (কোনো অপেক্ষা নেই), সব রাউন্ড শেষ হলেই ফাইল চলে আসবে।", parse_mode="HTML")
+        else:
+            await m.answer(f"✅ অ্যাড-চেইন গ্যাপ <b>{v} সেকেন্ড</b> সেট হয়েছে। একটি অ্যাড দেখা শেষ হলে <b>{v} সেকেন্ড</b> কাউন্টডাউন দেখিয়ে পরের অ্যাড আপনি-আপনি খুলে যাবে।", parse_mode="HTML")
+    except: await m.answer("⚠️ /setadgap 0  —  (০ = একটানা, ১–১০ সেকেন্ড গ্যাপ)", parse_mode="HTML")
 
 # ==========================================
 # 🎬 সিরিজ পেজিনেশন + 🏷️ সিরিজ ট্যাগ (নতুন ফিচার — Movie Box-এর সেম সিস্টেম; আগের সব কমান্ড অক্ষত)
@@ -2237,10 +2242,10 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     <div class="card">
                         <h3><i class="fa-solid fa-link" style="color:var(--ok)"></i> ⏱️ অ্যাড-চেইন গ্যাপ (পরের অ্যাডের আগে)</h3>
                         <div class="row" style="margin-top:6px;">
-                            <input type="range" id="adGapRange" min="1" max="10" step="1" value="3" oninput="document.getElementById('adGapVal').innerText=this.value+'s'">
-                            <div class="range-val" id="adGapVal">3s</div>
+                            <input type="range" id="adGapRange" min="0" max="10" step="1" value="0" oninput="document.getElementById('adGapVal').innerText=fmtAdGap(this.value)">
+                            <div class="range-val" id="adGapVal">একটানা</div>
                         </div>
-                        <div class="sub" style="margin-top:8px;">একটি অ্যাড দেখা শেষ হলে "পরের অ্যাড প্রস্তুত হচ্ছে…" স্ক্রিনে এই <b>কাউন্টডাউন</b> দেখিয়ে পরের অ্যাড <b>আপনি-আপনি খুলে যাবে</b> — Gopon Ghor-এর সেম ফ্লো (ডিফল্ট ৩ সেকেন্ড)। /setadgap কমান্ডেও বদলানো যায়।</div>
+                        <div class="sub" style="margin-top:8px;"><b>০ = একটানা (ডিফল্ট — মালিকের নির্দেশ):</b> অ্যাডের নিজের কাউন্টডাউনই আছে, তাই আলাদা অপেক্ষা নেই — এক অ্যাড শেষ হতেই পরের অ্যাড খুলে যায়, সব শেষ হলেই ফাইল চলে আসে। চাইলে ১–১০ সেকেন্ড গ্যাপও দেওয়া যায়। /setadgap কমান্ডেও বদলানো যায়।</div>
                     </div>
                 </div>
                 <div class="row" style="margin-top:16px;">
@@ -2349,7 +2354,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 /* 🔒🔥⏱️ Gopon Ghor-স্টাইল নতুন সেটিংস: আনলক টাইমার, সাজেশন সংখ্যা, অ্যাড-চেইন গ্যাপ */
                 document.getElementById('unlockHoursRange').value = (d.unlock_hours || 24); document.getElementById('unlockHoursVal').innerText = fmtUnlockHours(d.unlock_hours || 24);
                 document.getElementById('suggestCountRange').value = (d.suggest_count || 60); document.getElementById('suggestCountVal').innerText = (d.suggest_count || 60) + 'টি';
-                document.getElementById('adGapRange').value = (d.ad_gap || 3); document.getElementById('adGapVal').innerText = (d.ad_gap || 3) + 's';
+                document.getElementById('adGapRange').value = (d.ad_gap != null ? d.ad_gap : 0); document.getElementById('adGapVal').innerText = fmtAdGap(d.ad_gap != null ? d.ad_gap : 0);
                 /* 🧭 অ্যাড খোলার ধরন: ON = ইন-অ্যাপ, OFF = ডিফল্ট ব্রাউজার */
                 document.getElementById('openModeToggle').checked = ((d.ad_open_mode || 'inapp') !== 'external');
                 updateOpenModeLabel();
@@ -2393,6 +2398,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
 
             /* ═══ 🛡️ GATE SETTINGS ═══ */
             function fmtUnlockHours(h) { h = parseFloat(h) || 24; if (h < 1) return Math.round(h * 60) + ' মিনিট'; return (h % 1 ? h.toFixed(2).replace(/\\.?0+$/, '') : h) + ' ঘণ্টা'; }
+            function fmtAdGap(v) { v = parseInt(v) || 0; return v === 0 ? 'একটানা' : v + 's'; }
             async function saveGate() {
                 const body = { ad_wait: parseInt(document.getElementById('adWaitRange').value),
                                watch_wait: parseInt(document.getElementById('watchWaitRange').value),
@@ -2599,7 +2605,7 @@ async def get_public_settings():
         ag = await get_setting("ad_gap", DEFAULT_AD_GAP)
         try: sc = max(10, min(100, int(sc or DEFAULT_SUGGEST_COUNT)))
         except Exception: sc = DEFAULT_SUGGEST_COUNT
-        try: ag = max(1, min(10, int(ag or DEFAULT_AD_GAP)))
+        try: ag = max(0, min(10, int(ag if ag is not None else DEFAULT_AD_GAP)))
         except Exception: ag = DEFAULT_AD_GAP
         return {"ok": True, "ad_count": ac, "ad_wait": aw, "watch_wait": ww, "series_per_page": sp,
                 "unlock_hours": uh, "suggest_count": sc, "ad_gap": ag}
@@ -2644,13 +2650,16 @@ async def web_like_toggle(d: MovieActionModel):
 # ==========================================
 @app.get("/api/web/view/{movie_id}")
 async def web_view_get(movie_id: str):
+    # 👁 রিয়েল ভিউ = এই টাইটেলের সব পার্টের clicks যোগ (আগে অ্যাডমিন-ব্যাজে দেখাত, এখন সবার জন্য)
     title = await movie_title_by_id(movie_id)
     if not title: return {"ok": True, "views": 0}
-    doc = await db.movie_views.find_one({"key": title})
-    return {"ok": True, "views": int(doc.get("count", 0)) if doc else 0}
+    res = await db.movies.aggregate([{"$match": {"title": title}}, {"$group": {"_id": None, "s": {"$sum": "$clicks"}}}]).to_list(1)
+    return {"ok": True, "views": int(res[0]["s"]) if res else 0}
 
 @app.post("/api/web/view")
 async def web_view_add(d: MovieActionModel):
+    # 👁 রিয়েল ভিউ: মুভির পেজ খুললেই টাইটেলের সব পার্টের clicks বাড়ে (ওদের ৮,৯২৬ ভিউ-র মতো বড় সংখ্যা)।
+    # একই ইউজার ৩০ মিনিটে একবারই গোনা হয় — ডিডুপ-লেজার হিসেবে movie_views ব্যবহার হয় (initData-যাচাইসহ)।
     wuid, _ = tg_user_from_init(d.initData)
     if not wuid or not validate_tg_data(d.initData): return {"ok": False}
     title = await movie_title_by_id(d.movie_id)
@@ -2661,15 +2670,17 @@ async def web_view_add(d: MovieActionModel):
         last = seen.get(str(wuid), 0)
         now_ts = time.time()
         if now_ts - last < 1800:  # 🕐 ৩০ মিনিটের মধ্যে আবার খুললে ডাবল-কাউন্ট নয়
-            return {"ok": True, "views": int((doc or {}).get("count", 0)), "counted": False}
+            res = await db.movies.aggregate([{"$match": {"title": title}}, {"$group": {"_id": None, "s": {"$sum": "$clicks"}}}]).to_list(1)
+            return {"ok": True, "views": int(res[0]["s"]) if res else 0, "counted": False}
         seen[str(wuid)] = now_ts
         # users ম্যাপ বড় হয়ে গেলে পুরনো এন্ট্রি ঝাড়া (ডক ছোট রাখতে — সর্বশেষ ২০০ ইউজার)
         if len(seen) > 200:
             seen = dict(sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:200])
         await db.movie_views.update_one({"key": title},
-            {"$inc": {"count": 1}, "$set": {"users": seen}}, upsert=True)
-        doc = await db.movie_views.find_one({"key": title})
-        return {"ok": True, "views": int((doc or {}).get("count", 0)), "counted": True}
+            {"$set": {"users": seen}}, upsert=True)
+        await db.movies.update_many({"title": title}, {"$inc": {"clicks": 1}})
+        res = await db.movies.aggregate([{"$match": {"title": title}}, {"$group": {"_id": None, "s": {"$sum": "$clicks"}}}]).to_list(1)
+        return {"ok": True, "views": int(res[0]["s"]) if res else 0, "counted": True}
     except Exception:
         return {"ok": False}
 
@@ -2691,18 +2702,17 @@ async def suggest_movies(movie_id: str):
             {"$sample": {"size": limit_n}},
             {"$group": {"_id": "$title", "photo_id": {"$first": "$photo_id"},
                         "created_at": {"$max": "$created_at"}, "categories": {"$first": "$categories"},
+                        "clicks": {"$sum": "$clicks"},
                         "files": {"$push": {"id": {"$toString": "$_id"}, "quality": {"$ifNull": ["$quality", "Main"]}}}}},
             {"$sort": {"created_at": -1}},
         ]
         rows = await db.movies.aggregate(pipeline).to_list(limit_n)
         titles = [r["_id"] for r in rows]
-        likes_map, views_map = {}, {}
+        likes_map = {}
         if titles:
             try:
                 async for ld in db.movie_likes.find({"key": {"$in": titles}}):
                     likes_map[ld["key"]] = len(ld.get("users", []) or [])
-                async for vd in db.movie_views.find({"key": {"$in": titles}}):
-                    views_map[vd["key"]] = int(vd.get("count", 0) or 0)
             except Exception: pass
         out = []
         for r in rows:
@@ -2712,7 +2722,8 @@ async def suggest_movies(movie_id: str):
                         "categories": r.get("categories", []),
                         "is_adult": "Adult Content" in (r.get("categories") or []),
                         "parts": len(_files),
-                        "likes": likes_map.get(r["_id"], 0), "views": views_map.get(r["_id"], 0)})
+                        "likes": likes_map.get(r["_id"], 0),
+                        "views": int(r.get("clicks", 0) or 0)})  # 👁 রিয়েল ভিউ (clicks যোগ)
         return {"ok": True, "movies": out}
     except Exception:
         return {"ok": True, "movies": []}
@@ -2822,7 +2833,7 @@ async def web_ui(request: Request):
             .movie-overlay { position: absolute; bottom: 0; left: 0; width: 100%; background: linear-gradient(to top, rgba(0,0,0,0.95) 0%, transparent 100%); padding: 40px 10px 10px 10px; }
             .movie-title { font-size: 14px; font-weight: 700; color: #fff; margin-bottom: 5px; text-shadow: 0 2px 4px rgba(0,0,0,0.8); white-space: normal; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
             .movie-cats { display: flex; flex-wrap: wrap; gap: 5px; }
-            .movie-cat-tag { background: rgba(239, 68, 68, 0.8); padding: 3px 8px; border-radius: 6px; font-size: 10px; font-weight: 600; color: #fff; }
+            .movie-cat-tag { background: rgba(251,146,60,.16); border: 1px solid rgba(251,146,60,.4); padding: 3px 8px; border-radius: 6px; font-size: 10px; font-weight: 700; color: #fb923c; }
             .fav-btn { position: absolute; top: 10px; right: 10px; background: rgba(0,0,0,0.6); border: none; width: 30px; height: 30px; border-radius: 50%; color: white; font-size: 14px; cursor: pointer; display: flex; align-items: center; justify-content: center; z-index: 10; }
             .fav-btn.active { color: #ef4444; }
             .admin-view-badge {
@@ -2841,28 +2852,45 @@ async def web_ui(request: Request):
                 align-items: center;
                 gap: 3px;
             }
-            .adult-lock-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); display: flex; align-items: center; justify-content: center; color: #ef4444; font-size: 40px; z-index: 5; }
-            .floating-btn { position: fixed; right: 15px; width: 50px; height: 50px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 20px; z-index: 500; cursor: pointer; box-shadow: 0 4px 15px rgba(0,0,0,0.5); border: 2px solid white; text-decoration: none; color: white; }
-            .btn-tg { bottom: 160px; background: linear-gradient(45deg, #24A1DE, #1b7ba8); }
-            .btn-18 { bottom: 100px; background: linear-gradient(45deg, #ef4444, #b91c1c); font-weight: bold; }
-            /* ═══ Gopon Ghor-স্টাইল নতুন ফিচারের CSS (চিপ-রো, 👉 হাত, আনলক টাইমার, সাজেশন, অ্যাড-চেইন, ড্র্যাগযোগ্য ফ্লোটার) ═══ */
-            .floating-btn { touch-action: none; user-select: none; -webkit-user-select: none; }
-            .floating-btn.dragging { transition: none !important; box-shadow: 0 10px 30px rgba(0,0,0,.7); transform: scale(1.08); z-index: 600; }
-            .act-chips-row { display: flex; align-items: center; gap: 8px; margin: 4px 0 12px; position: relative; flex-wrap: wrap; }
+            .adult-lock-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); display: flex; align-items: center; justify-content: center; color: #f59e0b; font-size: 40px; z-index: 5; }
+            /* ═══ 🖐️ Gopon Ghor-স্টাইল অ্যানিমেটেড ফ্লোটিং মেনু (ড্র্যাগযোগ্য + কালার অ্যানিমেশন) ═══
+               একটাই অ্যারো-বাটন: কমলা→লাল→গোলাপি গ্রেডিয়েন্ট ঘোরে (color animation), গ্লো-পালস করে,
+               চেপে ধরে স্ক্রিনের যেকোনো জায়গায় সরানো যায়; ক্লিক করলে 18+ চ্যানেল + মেইন চ্যানেলের
+               লিঙ্কগুলো স্লাইড-আপ অ্যানিমেশনে বেরিয়ে আসে (পুরনো দুটো স্থির ফ্লোটিং বাটন বাদ)। */
+            .float-menu { position: fixed; right: 15px; bottom: 100px; z-index: 500; display: flex; flex-direction: column; align-items: flex-end; touch-action: none; user-select: none; -webkit-user-select: none; }
+            .float-main { width: 56px; height: 56px; border-radius: 50%; border: 2px solid rgba(255,255,255,.85); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 22px; color: #fff; background: linear-gradient(120deg, #f59e0b, #ef4444, #ec4899, #f59e0b); background-size: 300% 300%; animation: floatColorFlow 3.5s linear infinite, floatGlow 2s ease-in-out infinite; box-shadow: 0 6px 20px rgba(239,68,68,.5); padding: 0; }
+            .float-main .fm-arrow { display: inline-block; transition: transform .28s cubic-bezier(.2,1.6,.4,1); text-shadow: 0 2px 6px rgba(0,0,0,.45); }
+            .float-menu.open .float-main .fm-arrow { transform: rotate(-90deg); }
+            @keyframes floatColorFlow { 0% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
+            @keyframes floatGlow { 0%,100% { box-shadow: 0 6px 20px rgba(239,68,68,.5); } 50% { box-shadow: 0 6px 30px rgba(245,158,11,.85); } }
+            .float-menu.dragging { transition: none !important; }
+            .float-menu.dragging .float-main { transform: scale(1.1); }
+            .float-items { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; margin-bottom: 10px; opacity: 0; visibility: hidden; transform: translateY(12px) scale(.92); transition: opacity .25s ease, transform .28s cubic-bezier(.2,1.6,.4,1), visibility .25s; }
+            .float-menu.open .float-items { opacity: 1; visibility: visible; transform: translateY(0) scale(1); }
+            .float-item { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 24px; background: #0f172a; border: 1.5px solid rgba(245,158,11,.55); color: #fbbf24; font-size: 13px; font-weight: 800; text-decoration: none; box-shadow: 0 6px 18px rgba(0,0,0,.55); animation: floatItemIn .25s ease both; }
+            body.oled-mode .float-item { background: #050505; }
+            .float-item.fi-18 { animation-delay: .04s; border-color: rgba(239,68,68,.6); color: #f87171; }
+            .float-item.fi-main { animation-delay: .08s; }
+            @keyframes floatItemIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+            .float-item .fi-badge { min-width: 26px; height: 26px; border-radius: 50%; background: linear-gradient(45deg, #ef4444, #b91c1c); color: #fff; font-size: 10.5px; font-weight: 900; display: flex; align-items: center; justify-content: center; }
+            .float-item .fi-badge.fi-b2 { background: linear-gradient(45deg, #24A1DE, #1b7ba8); }
+            /* ═══ Gopon Ghor-স্টাইল নতুন ফিচারের CSS (চিপ-রো, 👉 হাত, আনলক টাইমার, সাজেশন, অ্যাড-চেইন) ═══ */
+            .act-chips-row { display: flex; align-items: center; gap: 8px; margin: 4px 0 18px; position: relative; flex-wrap: wrap; }
             .act-chip { flex: 1; min-width: 90px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 11px 10px; border-radius: 12px; font-size: 13.5px; font-weight: 800; border: 1px solid #334155; background: #0f172a; color: #cbd5e1; cursor: pointer; }
             .act-chip b { font-weight: 900; }
             body.oled-mode .act-chip { background: #050505; border-color: #1a1a1a; }
             .act-chip.act-like { border-color: rgba(239,68,68,.5); color: #f87171; }
             .act-chip.act-like.liked { background: linear-gradient(45deg,#ef4444,#b91c1c); color: #fff; border-color: #ef4444; }
-            .act-chip.act-view { border-color: rgba(59,130,246,.5); color: #60a5fa; cursor: default; }
+            .act-chip.act-view { border-color: rgba(245,158,11,.55); color: #f59e0b; cursor: default; }
             .act-chip.act-share { border-color: rgba(34,197,94,.5); color: #4ade80; }
             .act-chip.act-like.like-pop { animation: likePop .35s cubic-bezier(.2,2.2,.4,1); }
-            .like-hand { position: absolute; right: 8px; top: -26px; font-size: 22px; animation: handPoint 1.1s ease-in-out infinite; filter: drop-shadow(0 2px 6px rgba(0,0,0,.6)); z-index: 2; }
-            @keyframes handPoint { 0%,100% { transform: translate(0,0) scale(1); } 50% { transform: translate(6px,6px) scale(1.15); } }
-            .unlock-timer-box { border: 1.5px solid rgba(251,191,36,.55); background: linear-gradient(135deg, rgba(251,191,36,.12), rgba(239,68,68,.08)); border-radius: 14px; padding: 14px 12px 12px; text-align: center; margin: 0 0 12px; }
-            .unlock-timer-box .ut-head { font-size: 13px; font-weight: 800; color: #fbbf24; }
-            .unlock-timer-box .ut-clock { font-size: 34px; font-weight: 900; letter-spacing: 2px; color: #fff; margin: 6px 0 4px; text-shadow: 0 0 16px rgba(251,191,36,.35); font-variant-numeric: tabular-nums; }
-            .unlock-timer-box .ut-note { font-size: 11px; color: #94a3b8; }
+            /* 👉 হাত: লাইক-চিপের ঠিক নিচে বসে উপরের দিকে তাকিয়ে (rotate -90°) বারবার ইশারা করে —
+               Gopon Ghor-এর মতো "লাইক দাও" ইশারা; লাইক দিলেই সরে যায় */
+            .like-hand { position: absolute; left: 24px; bottom: -24px; font-size: 22px; animation: handPoint 1.1s ease-in-out infinite; filter: drop-shadow(0 2px 6px rgba(0,0,0,.6)); z-index: 2; }
+            @keyframes handPoint { 0%,100% { transform: rotate(-90deg) translateY(0) scale(1); } 50% { transform: rotate(-90deg) translateY(-6px) scale(1.15); } }
+            /* 🔒 আনলক টাইমার (ছোট): প্রতিটি আনলক করা পার্ট-বাটনের পাশে ⏳ ঘড়ি + বাটনগুলোর নিচে ছোট লেখা */
+            .ut-mini { margin-left: auto; padding: 4px 9px; border-radius: 8px; background: rgba(245,158,11,.16); border: 1px solid rgba(245,158,11,.5); color: #fbbf24; font-size: 12px; font-weight: 900; font-variant-numeric: tabular-nums; white-space: nowrap; }
+            .ut-note-line { margin-top: 8px; font-size: 11px; color: #94a3b8; text-align: center; line-height: 1.5; }
             .suggest-head { display: flex; align-items: center; gap: 8px; margin: 18px 0 10px; font-size: 15px; font-weight: 900; color: #fbbf24; }
             .suggest-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
             .suggest-card { position: relative; background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; overflow: hidden; cursor: pointer; }
@@ -2870,6 +2898,7 @@ async def web_ui(request: Request):
             .suggest-card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
             .suggest-card .sg-title { font-size: 12.5px; font-weight: 700; color: #e2e8f0; padding: 8px 9px 4px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
             .suggest-card .sg-stats { display: flex; gap: 10px; padding: 0 9px 8px; font-size: 11px; color: #64748b; font-weight: 700; }
+            .suggest-card .sg-stats .sg-view { color: #f59e0b; }
             .suggest-more-btn { width: 100%; padding: 12px; margin-top: 12px; border: none; border-radius: 12px; background: linear-gradient(45deg, #d97706, #b45309); color: #fff; font-weight: 800; font-size: 14px; cursor: pointer; }
             #chainSplash { position: fixed; inset: 0; z-index: 100000; background: rgba(0,0,0,.96); display: none; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; padding: 24px; }
             #chainSplash .cs-icon { font-size: 54px; }
@@ -2946,8 +2975,9 @@ async def web_ui(request: Request):
             margin-top: 5px;
            }
          .year-badge {
-          background-color: #22B8FF;
-          color: #fff;
+          background-color: rgba(251,146,60,.16);
+          border: 1px solid rgba(251,146,60,.4);
+          color: #fb923c;
           padding: 3px 8px;
           border-radius: 4px;
           font-size: 11px;
@@ -3229,8 +3259,16 @@ async def web_ui(request: Request):
             </div>
         </div>
 
-        <a href="https://t.me/addlist/MwbWNafSFK4yZjhl" class="floating-btn btn-tg"><i class="fa-brands fa-telegram"></i></a>
-        <a href="https://t.me/+W5V9-mn08jMyYTE1" class="floating-btn btn-18">18+</a>
+        <!-- 🖐️ Gopon Ghor-স্টাইল অ্যানিমেটেড ফ্লোটিং মেনু: কমলা-লাল রঙ ঘোরে (কালার অ্যানিমেশন),
+             চেপে ধরে স্ক্রিনের যেকোনো জায়গায় সরানো যায় (ড্র্যাগ), অ্যারো-বাটনে ক্লিক করলে
+             18+ চ্যানেল + মেইন চ্যানেলের লিঙ্ক অ্যানিমেট হয়ে বেরিয়ে আসে -->
+        <div class="float-menu" id="floatMenu">
+            <div class="float-items" id="floatItems">
+                <a class="float-item fi-18" href="https://t.me/+W5V9-mn08jMyYTE1" target="_blank"><span class="fi-badge">18+</span> 🔴 18+ চ্যানেল</a>
+                <a class="float-item fi-main" href="https://t.me/addlist/MwbWNafSFK4yZjhl" target="_blank"><span class="fi-badge fi-b2">TG</span> 🚀 মেইন চ্যানেল</a>
+            </div>
+            <button class="float-main" id="floatMain" aria-label="চ্যানেল মেনু"><span class="fm-arrow" id="fmArrow">➤</span></button>
+        </div>
 
         <div class="bottom-nav">
             <button class="nav-item active" onclick="switchTab('home', this)"><i class="fa-solid fa-house"></i>Home</button>
@@ -3260,8 +3298,8 @@ async def web_ui(request: Request):
                     <button class="act-chip act-share" onclick="shareCurrentMovie()"><i class="fa-solid fa-share-nodes"></i> শেয়ার</button>
                     <span class="like-hand" id="likeHand">👉</span>
                 </div>
-                <!-- 🔒 আনলক কাউন্টডাউন (Gopon Ghor-স্টাইল): পার্ট-বাটন থেকে আলাদা সুন্দর বক্স — বড় টাইমার + নিচে ছোট লেখা -->
-                <div id="unlockTimerBox" class="unlock-timer-box" style="display:none;"></div>
+                <!-- 🔒 আনলক কাউন্টডাউন (Gopon Ghor-স্টাইল): বড় বক্স নেই — প্রতিটি আনলক করা
+                     পার্ট-বাটনের পাশেই ছোট টাইমার বসে (renderUnlockTimers JS দিয়ে) + নিচে ছোট লেখা -->
                 <div id="fileButtonsContainer"></div>
                 <button class="dl-file-btn unlocked" style="background: linear-gradient(45deg, #2563eb, #1e40af);" onclick="shareCurrentMovie()"><span><i class="fa-solid fa-share-nodes"></i> 🔗 লিংক কপি করে শেয়ার করুন</span></button>
                 <!-- 🔥 সাজেশন (Gopon Ghor-স্টাইল): মুভির পেজের নিচেই আরো ভিডিও — ইউজার যত খুলবে তত অ্যাড-ইম্প্রেশন -->
@@ -3269,17 +3307,6 @@ async def web_ui(request: Request):
                     <div class="suggest-head"><i class="fa-solid fa-fire"></i> আরো ভিডিও দেখুন</div>
                     <div class="suggest-grid" id="suggestGrid"></div>
                     <button id="suggestMoreBtn" class="suggest-more-btn" style="display:none;" onclick="loadMoreSuggestions()">🔥 আরো দেখুন</button>
-                </div>
-                <!-- 🗳️ রেটিং পোল (Movie Box-এর সেম সিস্টেম): দর্শকের ভোট — এক ইউজার এক ভোট,
-                     বদলানো যায় উঠানো যায় না; Must Watch / Good / Average (Worst নেই — মালিকের নির্দেশ) -->
-                <div class="poll-wrap" id="pollWrap">
-                    <div class="poll-header">
-                        <div class="poll-track"><div class="poll-bar" id="pollBar"></div></div>
-                        <div class="poll-headline"><b id="pollPercent">0%</b> <span>দর্শক এটি দেখার পরামর্শ দিয়েছেন</span></div>
-                        <div class="poll-votes" id="pollTotal">0 votes</div>
-                    </div>
-                    <div id="pollOptions"></div>
-                    <div class="poll-note" id="pollNote">আপনার ভোট দিন — একবার ভোট দিলে তা আর উঠানো যাবে না, চাইলে অন্য অপশনে বদলাতে পারবেন।</div>
                 </div>
                 <div class="banner-slot" id="bannerDetailBottom"></div>
             </div>
@@ -3422,11 +3449,31 @@ async def web_ui(request: Request):
             let isAdmin = false; // Admin Variable
             let activeCat = "Home"; let userFavs = []; let active18Btn = null; let activeFileId = null; let activeIsAdult = false; let adStartTime = 0; let currentViewMovies = []; let BOT_USER = "__BOT_USER__"; let currentDetailId = "";
             // 🛡️ সার্ভার-সাইড গেট স্টেট (Movie Box BD-এর সেম সিস্টেম): gate_id/away-time সার্ভারেই আসল
-            let adSettings = { ad_wait: __AD_WAIT__, ad_count: __AD_COUNT__, series_per_page: 10, ad_gap: 3 };
+            let adSettings = { ad_wait: __AD_WAIT__, ad_count: __AD_COUNT__, series_per_page: 10, ad_gap: 0 };
             let currentGateId = null; let gateOpening = false; let adRound = 0; let adBuzzDone = false; let adAutoTriggered = false;  // 📡 অটো-সেন্ড ফ্লো গার্ড (Movie Box-এর সেম সিস্টেম): একবারই ট্রিগার
             // 🔥🔒 Gopon Ghor-স্টাইল নতুন স্টেট: সাজেশন লিস্ট + আনলক কাউন্টডাউন টাইমার
             let suggestState = { list: [], shown: 0 }; let unlockTickTimer = null; let unlockLeftSec = 0;
             function fmtN(n) { n = parseInt(n) || 0; if (n >= 1000000) return (n/1000000).toFixed(1).replace(/\\.0$/,'') + 'M'; if (n >= 1000) return (n/1000).toFixed(1).replace(/\\.0$/,'') + 'K'; return String(n); }
+            /* 🕐 কতদিন আগে (Gopon Ghor-এর মতো): ১০ মিনিট আগে / ৩ দিন আগে; ৭ দিনের বেশি পুরনো হলে
+               তারিখ (২২ ডিসেম্বর ২০২৬)। created_at ISO স্ট্রিং বা Date — দুটোতেই কাজ করে। */
+            function fmtAgo(v) {
+                if (!v) return '';
+                try {
+                    let d = (v instanceof Date) ? v : new Date(String(v).length && !isNaN(Date.parse(v)) ? Date.parse(v) : (new Date(String(v).replace(' ', 'T') + 'Z')));
+                    let ms = Date.now() - d.getTime();
+                    if (!(ms > 0)) return '';
+                    let mn = Math.floor(ms / 60000);
+                    if (mn < 1) return 'এইমাত্র';
+                    if (mn < 60) return bnD(mn) + ' মিনিট আগে';
+                    let h = Math.floor(mn / 60);
+                    if (h < 24) return bnD(h) + ' ঘণ্টা আগে';
+                    let dd = Math.floor(h / 24);
+                    if (dd <= 7) return bnD(dd) + ' দিন আগে';
+                    let mo = ['জানুয়ারি','ফেব্রুয়ারি','মার্চ','এপ্রিল','মে','জুন','জুলাই','আগস্ট','সেপ্টেম্বর','অক্টোবর','নভেম্বর','ডিসেম্বর'];
+                    return bnD(d.getDate()) + ' ' + mo[d.getMonth()] + ' ' + bnD(d.getFullYear());
+                } catch(e) { return ''; }
+            }
+            function bnD(x) { return String(x).replace(/[0-9]/g, function(c) { return '০১২৩৪৫৬৭৮৯'[+c]; }); }
 
             // 📳 ভাইব্রেশন হেল্পার (মালিকের নির্দেশ) — বট আর কোনো "🔔" মেসেজ পাঠায় না; ফোন কাঁপবে মিনি অ্যাপের নিজের কলে:
             // 'success' = টাইমার শেষ/ফাইল রেডি (শক্ত লম্বা ভাইব্রেশন), 'warn' = সময়ের আগে ফিরে এসেছে (ছোট),
@@ -3586,25 +3633,20 @@ async def web_ui(request: Request):
                 let isAdult = m.categories && m.categories.includes("Adult Content");
                 let isVerified = localStorage.getItem('isAdult') === 'true';
                 let catsHtml = (m.categories || []).map(function(c) { return `<span class="movie-cat-tag">${c}</span>`; }).join('');
-                let imgSrc = (isAdult && !isVerified) ? 'https://via.placeholder.com/300x169/1e293b/ef4444?text=18%2B+🔒' : `/api/image/${m.photo_id}`;
+                let imgSrc = (isAdult && !isVerified) ? 'https://via.placeholder.com/300x169/1e293b/f59e0b?text=18%2B+🔒' : `/api/image/${m.photo_id}`;
                 let lockOverlay = (isAdult && !isVerified) ? `<div class="adult-lock-overlay"><i class="fa-solid fa-lock"></i></div>` : '';
                 // 🎬 সোর্স পাস (home/search/fav) — সিরিজ খুললে কোন ক্রমে দেখাবে সেটার ডিফল্ট ঠিক করে (হোম = সর্বশেষ এপিসোড আগে)
                 let clickAction = (isAdult && !isVerified) ? `onclick="verify18(null)"` : `onclick="openDetail(${index}${srcName ? ", '" + srcName + "'" : ''})"`;
 
-                // Admin View Count Badge
-                let adminViewBadge = '';
-                if(isAdmin) {
-                    adminViewBadge = `<div class="admin-view-badge"><i class="fa-solid fa-eye"></i> ${m.clicks || 0}</div>`;
-                }
-                
-                // ❤️👁 ভিউ+লাইক চিপ (Gopon Ghor-এর মতো — পোস্টারেই কাউন্ট দেখা যাবে)
-                let statsRow = (typeof m.views === 'number' || typeof m.likes === 'number') ? `<div style="display:flex; align-items:center; gap:14px; padding:5px 10px 0; font-size:11.5px; font-weight:800; color:#64748b;"><span><i class="fa-solid fa-eye"></i> ${fmtN(m.views || 0)}</span><span style="color:#f87171;"><i class="fa-solid fa-heart"></i> ${fmtN(m.likes || 0)}</span></div>` : '';
+                /* 👁❤️🕐 স্ট্যাটস রো (Gopon Ghor-এর মতো — পোস্টারের নিচেই): রিয়েল ভিউ (কমলা চোখ),
+                   কমলা হার্ট-লাইক, ডানে কতদিন আগে শেয়ার হয়েছে (১০ মিনিট আগে / ৩ দিন আগে / ২২ ডিসেম্বর ২০২৬)।
+                   আগের অ্যাডমিন-ওয়ালা "রিয়েল ভিউ" ব্যাজ বাদ — এখন সবার জন্যই নিচে এই রোতে দেখা যাবে। */
+                let statsRow = `<div style="display:flex; align-items:center; gap:12px; padding:6px 10px 0; font-size:11.5px; font-weight:800;"><span style="color:#f59e0b;"><i class="fa-solid fa-eye"></i> ${fmtN(m.views || 0)}</span><span style="color:#f59e0b;"><i class="fa-solid fa-heart"></i> ${fmtN(m.likes || 0)}</span><span style="margin-left:auto; color:#94a3b8; font-weight:700;">${fmtAgo(m.created_at)}</span></div>`;
 
     return `<div class="movie-card" ${clickAction}>
                 <div style="position: relative; flex-shrink: 0;">
                     <img src="${imgSrc}" style="width: 100%; aspect-ratio: 16/9; object-fit: cover;">
                     ${lockOverlay}
-                    ${adminViewBadge}
                 </div>
                 <div class="movie-info">
                     <div class="movie-title">${m.title}</div>
@@ -3619,7 +3661,7 @@ async def web_ui(request: Request):
                     </div>
                 </div>
                 <button class="fav-btn ${isFav ? 'active' : ''}" onclick="event.stopPropagation(); toggleFav('${m._id}', this)"><i class="fa-solid fa-heart"></i></button>
-            </div>`; 
+            </div>`;
             }
 
             // 💰 পোস্টার রিট্রাই (Movie Box-এর সেম সিস্টেম; capture-phase: img error বাবল করে না): টেলিগ্রাম লিংক মরলে
@@ -3682,7 +3724,7 @@ async def web_ui(request: Request):
                     let isFree = f.is_unlocked || isUserVip;
                     let fq = (f.quality && f.quality !== 'Main') ? f.quality : 'HD';
                     let tagBadge = (st.tag && f.id === newEpId) ? `<span class="ep-tag-badge ${st.tag === 'NEW' ? 'tag-new' : 'tag-end'}">${st.tag}</span>` : '';
-                    return `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" style="animation-delay:${(i * 0.05).toFixed(2)}s" onclick="handleFileClick('${f.id}', ${isFree ? 'true' : 'false'}, ${st.isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${fq}</span>${tagBadge}<i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
+                    return `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" style="animation-delay:${(i * 0.05).toFixed(2)}s" data-fid="${f.id}" onclick="handleFileClick('${f.id}', ${isFree ? 'true' : 'false'}, ${st.isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${fq}</span>${tagBadge}<i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
                 }).join('');
                 // ১টার বেশি পেজ হলে উপরে পেজ-চিপস + ‹ › তীর + ⇅ ক্রম-টগল বসবে; ১ পেজ হলে বাটনগুলোই শুধু (আগের মতো)
                 if (totalPages > 1) {
@@ -3704,6 +3746,8 @@ async def web_ui(request: Request):
                         <div class="ep-page-indicator"><i class="fa-regular fa-file-lines"></i> Page ${page}/${totalPages} &nbsp;•&nbsp; <i class="fa-solid fa-clapperboard"></i> ${total} ${st.label === 'Part' ? 'Parts' : 'Episodes'}</div>` + btnsHtml;
                 }
                 document.getElementById('fileButtonsContainer').innerHTML = btnsHtml;
+                // 🔒 পেজ বদলালেও আনলক করা পার্টের ছোট টাইমারগুলো আবার বসবে (Gopon Ghor-স্টাইল)
+                renderUnlockTimers(st.files);
                 // অ্যাক্টিভ চিপটা চিপ-রো-তে মাঝখানে এনে দেখানো (বড় সিরিজে সুবিধা)
                 const chipRow = document.querySelector('.ep-chip-row');
                 const activeChip = document.querySelector('.ep-page-chip.active');
@@ -3741,13 +3785,12 @@ async def web_ui(request: Request):
                     // Handle Single File (The current bot structure)
                     // 🔒 আনলক-উইন্ডো: সার্ভার is_unlocked দিলে (টাইমারের মধ্যে) নতুন অ্যাড ছাড়াই ডেলিভারি
                     let isFree = isUserVip || !!(m.files && m.files[0] && m.files[0].is_unlocked);
-                    document.getElementById('fileButtonsContainer').innerHTML = `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" onclick="handleFileClick('${m._id}', ${isFree ? 'true' : 'false'}, ${isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${m.quality || 'Full Movie'}</span><i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
+                    document.getElementById('fileButtonsContainer').innerHTML = `<button class="dl-file-btn ${isFree ? 'unlocked' : ''}" data-fid="${(m.files && m.files[0] && m.files[0].id) || m._id}" onclick="handleFileClick('${m._id}', ${isFree ? 'true' : 'false'}, ${isAdult ? 'true' : 'false'})"><span><i class="fa-solid fa-${isFree ? 'lock-open' : 'lock'}"></i> Download ${m.quality || 'Full Movie'}</span><i class="fa-solid fa-chevron-right dl-chev"></i></button>`;
                 }
 
-                loadPoll(m);  // 🗳️ রেটিং পোল লোড (Movie Box-এর সেম সিস্টেম)
                 loadLikes(m);  // ❤️ লাইক লোড (Movie Box-এর সেম সিস্টেম)
                 // 🔥🔒 Gopon Ghor-স্টাইল নতুন ফিচার: চিপ (লাইক/ভিউ/শেয়ার), ভিউ-কাউন্ট, আনলক টাইমার, সাজেশন
-                renderDetailChips(m); startViewPing(); renderUnlockTimer(m.files || []); resetSuggestSection(); loadSuggestions();
+                renderDetailChips(m); startViewPing(); renderUnlockTimers(m.files || []); resetSuggestSection(); loadSuggestions();
                 // 🧠 CPM: মোডাল খোলার মুহূর্তেই ব্যানার মাউন্ট — ইউজার দেখার মতো ব্যানারই ইম্প্রেশন খাবে
                 mountBannerSlot('bannerDetail'); mountBannerSlot('bannerDetailBottom');
                 document.getElementById('detailModal').style.display = 'flex';
@@ -3770,85 +3813,6 @@ async def web_ui(request: Request):
                 else { tg.showAlert(shareLink); }
             }
             
-            /* 🗳️ রেটিং পোল (Movie Box-এর সেম সিস্টেম — Worst নেই, মালিকের নির্দেশ):
-               Must Watch / Good / Average — এক ইউজার এক ভোট, ভোট বদলানো যায় উঠানো যায় না;
-               হ্যাপটিক + অ্যানিমেশনসহ। সব কোয়ালিটি/পার্ট একই পোল শেয়ার করে (টাইটেল-কী)। */
-            let pollState = {counts: {}, total: 0, percent: 0, user_vote: null};
-            const POLL_OPTIONS = [
-                {key: 'must', emoji: '🔥', title: 'Must Watch', sub: 'অবশ্যই দেখুন'},
-                {key: 'good', emoji: '👍', title: 'Good', sub: 'ভালো লেগেছে'},
-                {key: 'avg', emoji: '😐', title: 'Average', sub: 'মোটামুটি'}
-            ];
-            function pollOptionHtml(o, count, voted, idx) {
-                return `<div class="poll-opt ${o.key}${voted ? ' voted' : ''}" style="animation-delay:${(idx * 0.08).toFixed(2)}s" onclick="votePoll('${o.key}')">
-                    <div class="poll-check"><i class="fa-solid fa-check"></i></div>
-                    <div class="poll-emoji">${o.emoji}</div>
-                    <div class="poll-txt"><div class="poll-title">${o.title}</div><div class="poll-sub">${o.sub}</div></div>
-                    <div class="poll-count" id="pollCount_${o.key}">${count}</div>
-                </div>`;
-            }
-            function renderPoll(full) {
-                let box = document.getElementById('pollOptions');
-                if (full || !box.children.length) {
-                    // প্রথম রেন্ডার — স্ট্যাগার্ড স্লাইড-ইন অ্যানিমেশনসহ সব কার্ড
-                    box.innerHTML = POLL_OPTIONS.map(function(o, i) { return pollOptionHtml(o, pollState.counts[o.key] || 0, pollState.user_vote === o.key, i); }).join('');
-                } else {
-                    // ভোটের পরে — শুধু কাউন্ট/ভোটেড স্টেট আপডেট (এন্ট্রি অ্যানিমেশন আবার চলবে না)
-                    POLL_OPTIONS.forEach(function(o) {
-                        let el = box.querySelector('.poll-opt.' + o.key); if (!el) return;
-                        el.querySelector('.poll-count').innerText = pollState.counts[o.key] || 0;
-                        el.classList.toggle('voted', pollState.user_vote === o.key);
-                    });
-                }
-                document.getElementById('pollBar').style.width = pollState.percent + '%';
-                document.getElementById('pollPercent').innerText = pollState.percent + '%';
-                document.getElementById('pollTotal').innerText = pollState.total + ' votes';
-                let note = document.getElementById('pollNote');
-                if (pollState.user_vote) {
-                    let my = POLL_OPTIONS.filter(function(o) { return o.key === pollState.user_vote; })[0] || POLL_OPTIONS[0];
-                    note.innerHTML = '✅ আপনার ভোট: <b>' + my.emoji + ' ' + my.title + '</b> — ভোট উঠানো যাবে না, অন্য অপশনে চেপে বদলাতে পারবেন।';
-                } else {
-                    note.textContent = 'আপনার ভোট দিন — একবার ভোট দিলে তা আর উঠানো যাবে না, চাইলে অন্য অপশনে বদলাতে পারবেন।';
-                }
-            }
-            async function loadPoll(m) {
-                if (!m) return;
-                let pid = currentDetailId || (m.files && m.files[0] && m.files[0].id) || (m._id || '');
-                if (!pid) return;
-                try {
-                    const res = await fetch('/api/web/poll/' + pid + '?uid=' + (uid || 0));
-                    const d = await res.json();
-                    pollState = {counts: d.counts || {}, total: d.total || 0, percent: d.percent || 0, user_vote: d.user_vote || null};
-                    renderPoll(true);
-                } catch(e) {
-                    try { document.getElementById('pollOptions').innerHTML = '<div class="poll-note">পোল লোড করা যায়নি।</div>'; } catch(e2) {}
-                }
-            }
-            async function votePoll(option) {
-                if (!currentDetailId) return;
-                if (!uid) { tg.showAlert('বট থেকে অ্যাপ খুলে ভোট দিতে পারবেন!'); return; }
-                // 🚫 ভোট উঠানো যাবে না — একই অপশনে আবার চাপলে জানিয়ে দেওয়া হয়; অন্য অপশনে চাপলে ভোট বদলাবে
-                if (pollState.user_vote === option) {
-                    try { tg.HapticFeedback.impactOccurred('rigid'); } catch(e) {}
-                    tg.showAlert('আপনি ইতিমধ্যে এই ভোটটি দিয়েছেন — ভোট উঠানো যায় না। চাইলে অন্য অপশনে চেপে বদলাতে পারবেন!');
-                    return;
-                }
-                try { tg.HapticFeedback.impactOccurred('medium'); } catch(e) {}
-                try { if (navigator.vibrate) navigator.vibrate(60); } catch(e) {}
-                let emojiEl = document.querySelector('.poll-opt.' + option + ' .poll-emoji');
-                if (emojiEl) { emojiEl.classList.remove('bounce'); void emojiEl.offsetWidth; emojiEl.classList.add('bounce'); }
-                try {
-                    const res = await fetch('/api/web/poll/vote', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({movie_id: currentDetailId, option: option, initData: INIT_DATA})});
-                    const d = await res.json();
-                    if (d.ok) {
-                        pollState = {counts: d.counts || {}, total: d.total || 0, percent: d.percent || 0, user_vote: d.user_vote || null};
-                        renderPoll(false);
-                        let cnt = document.getElementById('pollCount_' + option);
-                        if (cnt) { cnt.classList.add('pop'); setTimeout(function() { cnt.classList.remove('pop'); }, 460); }
-                    } else { tg.showAlert('⚠️ ভোট দেওয়া যায়নি! আবার চেষ্টা করুন।'); }
-                } catch(e) {}
-            }
-
             /* ❤️ লাইক সিস্টেম (Movie Box-এর সেম সিস্টেম): হার্ট পপ + ছোট হার্টগুলো উপরে উড়ে যাওয়া;
                আবার চাপলে লাইক উঠে যায়, ভুয়া uid initData-ভেরিফাই দিয়ে সার্ভারেই আটকানো */
             function heartBurst(btn) {
@@ -3913,38 +3877,59 @@ async def web_ui(request: Request):
                 if (!currentDetailId || !uid) return;
                 try { fetch('/api/web/view', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({movie_id: currentDetailId, initData: INIT_DATA}) }).then(function(r){ return r.json(); }).then(function(d) { if (d && d.ok) { let vEl = document.getElementById('chipViewCount'); if (vEl) vEl.innerText = fmtN(d.views); } }).catch(function(e){}); } catch(e) {}
             }
-            function renderUnlockTimer(files) {
-                // 🔒 আনলক কাউন্টডাউন বক্স (Gopon Ghor-এর মতো): বড় টাইমার + নিচে ছোট লেখা —
-                // প্যানেল-সেট ঘণ্টা শেষ হলে ভিডিও আবার লক (সার্ভার unlock_left সেকেন্ড পাঠায়)
-                let box = document.getElementById('unlockTimerBox'); if (!box) return;
+            function renderUnlockTimers(files) {
+                /* 🔒 আনলক কাউন্টডাউন (Gopon Ghor-এর মতো — মালিকের নির্দেশে ঠিক করা): বড় বক্স নেই —
+                   প্রতিটি আনলক করা পার্ট-বাটনের পাশেই ছোট টাইমার (⏳ H:MM:SS) বসে, আর বাটনগুলোর
+                   নিচে ছোট করে লেখা থাকে "এই সময় শেষ হলে পার্টটি আবার লক হবে"।
+                   সার্ভার প্রতি ফাইলের unlock_left সেকেন্ড পাঠায়; শেষ হলে পেজ নতুন করে লোড হয়ে
+                   বাটনগুলো আবার লক-স্টেটে চলে যায়। */
+                let cont = document.getElementById('fileButtonsContainer'); if (!cont) return;
                 if (unlockTickTimer) { clearInterval(unlockTickTimer); unlockTickTimer = null; }
-                let left = 0;
-                (files || []).forEach(function(f) { if (f && f.unlock_left && f.unlock_left > left) left = f.unlock_left; });
-                if (left <= 0) { box.style.display = 'none'; box.innerHTML = ''; unlockLeftSec = 0; return; }
-                unlockLeftSec = left;
-                box.style.display = 'block';
-                box.innerHTML = '<div class="ut-head">🔓 আপনার ভিডিও আনলক হয়ে আছে</div><div class="ut-clock" id="utClock">--:--:--</div><div class="ut-note">⏳ এই সময় শেষ হলে ভিডিওটি আবার অটোমেটিক লক হয়ে যাবে — তখন নতুন করে বিজ্ঞাপন দেখে আনলক করতে হবে 🔒</div>';
-                utTick();
-                unlockTickTimer = setInterval(utTick, 1000);
+                cont.querySelectorAll('.ut-mini').forEach(function(el) { el.remove(); });
+                let oldNote = document.getElementById('utNoteLine'); if (oldNote) oldNote.remove();
+                let anyLeft = 0;
+                (files || []).forEach(function(f) {
+                    if (!f || !f.unlock_left || f.unlock_left <= 0) return;
+                    if (f.unlock_left > anyLeft) anyLeft = f.unlock_left;
+                    let btn = cont.querySelector('[data-fid="' + f.id + '"]');
+                    if (!btn) return;
+                    let mini = document.createElement('span');
+                    mini.className = 'ut-mini';
+                    mini.dataset.left = f.unlock_left;
+                    mini.innerHTML = '⏳ ' + utFmt(f.unlock_left);
+                    let chev = btn.querySelector('.dl-chev');
+                    if (chev) btn.insertBefore(mini, chev); else btn.appendChild(mini);
+                });
+                if (anyLeft > 0) {
+                    let note = document.createElement('div');
+                    note.className = 'ut-note-line'; note.id = 'utNoteLine';
+                    note.innerHTML = '⏳ এই সময় শেষ হলে পার্টটি নিজে নিজে আবার লক হয়ে যাবে — তখন নতুন করে বিজ্ঞাপন দেখে আনলক করতে হবে 🔒';
+                    cont.appendChild(note);
+                    unlockTickTimer = setInterval(utMiniTick, 1000);
+                }
             }
-            function utTick() {
-                let el = document.getElementById('utClock');
-                if (!el) { if (unlockTickTimer) { clearInterval(unlockTickTimer); unlockTickTimer = null; } return; }
-                if (unlockLeftSec <= 0) {
-                    // 🔒 সময় শেষ → আবার লক: বক্স সরিয়ে মুভির পেজ নতুন করে লোড (পার্ট-বাটনগুলো আবার লক-স্টেটে)
+            function utFmt(sec) {
+                let h = Math.floor(sec / 3600), mn = Math.floor((sec % 3600) / 60), s = sec % 60;
+                return (h > 0 ? h + ':' : '') + String(mn).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+            }
+            function utMiniTick() {
+                let any = false;
+                document.querySelectorAll('.ut-mini').forEach(function(el) {
+                    let left = parseInt(el.dataset.left || '0') - 1;
+                    if (left > 0) { el.dataset.left = left; el.innerHTML = '⏳ ' + utFmt(left); any = true; }
+                    else el.remove();
+                });
+                let note = document.getElementById('utNoteLine');
+                if (!any) {
                     if (unlockTickTimer) { clearInterval(unlockTickTimer); unlockTickTimer = null; }
-                    let box = document.getElementById('unlockTimerBox');
-                    if (box) { box.style.display = 'none'; box.innerHTML = ''; }
+                    if (note) note.remove();
+                    // 🔒 সময় শেষ → আবার লক: মুভির পেজ নতুন করে লোড (পার্ট-বাটনগুলো আবার লক-স্টেটে)
                     if (currentDetailId && document.getElementById('detailModal').style.display !== 'none') {
                         fetch('/api/movie/' + currentDetailId + '?uid=' + uid).then(function(r){ return r.json(); }).then(function(res) {
                             if (res && res.ok && res.movie) { currentViewMovies = [res.movie]; openDetail(0, 'refresh'); }
                         }).catch(function(e){});
                     }
-                    return;
                 }
-                unlockLeftSec--;
-                let h = Math.floor(unlockLeftSec / 3600), mn = Math.floor((unlockLeftSec % 3600) / 60), s = unlockLeftSec % 60;
-                el.innerText = (h > 0 ? h + ':' : '') + String(mn).padStart(2, '0') + ':' + String(s).padStart(2, '0');
             }
             function resetSuggestSection() { suggestState = { list: [], shown: 0 }; let g = document.getElementById('suggestGrid'); if (g) g.innerHTML = ''; let mb = document.getElementById('suggestMoreBtn'); if (mb) mb.style.display = 'none'; }
             async function loadSuggestions() {
@@ -3964,11 +3949,11 @@ async def web_ui(request: Request):
                 let verified = localStorage.getItem('isAdult') === 'true';
                 next.forEach(function(m) {
                     if (!m.fid) return;  // আসল ObjectId না থাকলে কার্ড বাদ (খালি কার্ড ক্লিকে এরর খাবে না)
-                    let imgSrc = (m.is_adult && !verified) ? 'https://via.placeholder.com/300x169/1e293b/ef4444?text=18%2B+🔒' : '/api/image/' + m.photo_id;
+                    let imgSrc = (m.is_adult && !verified) ? 'https://via.placeholder.com/300x169/1e293b/f59e0b?text=18%2B+🔒' : '/api/image/' + m.photo_id;
                     let card = document.createElement('div');
                     card.className = 'suggest-card';
                     card.onclick = function() { closeModal('detailModal'); setTimeout(function(){ openDetailById(m.fid); }, 200); };
-                    card.innerHTML = `<img src="${imgSrc}" loading="lazy"><div class="sg-title">${m.title}</div><div class="sg-stats"><span><i class="fa-solid fa-eye"></i> ${fmtN(m.views)}</span><span style="color:#f87171;"><i class="fa-solid fa-heart"></i> ${fmtN(m.likes)}</span></div>`;
+                    card.innerHTML = `<img src="${imgSrc}" loading="lazy"><div class="sg-title">${m.title}</div><div class="sg-stats"><span class="sg-view"><i class="fa-solid fa-eye"></i> ${fmtN(m.views)}</span><span style="color:#f59e0b;"><i class="fa-solid fa-heart"></i> ${fmtN(m.likes)}</span></div>`;
                     g.appendChild(card);
                 });
                 suggestState.shown += next.length;
@@ -4421,13 +4406,42 @@ async def web_ui(request: Request):
                     adAwayMs = 0; adAwayStart = null; adWasHidden = false;
                     if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
                     if (g.open_mode === 'external') {
-                        /* 🌐 অ্যাডমিন প্যানেলে 'ডিফল্ট ব্রাউজার' সেট — পুরনো ফ্লো: অ্যাড ইউজারের নিজের
-                           ব্রাউজারে খুলবে; ১০ সেকেন্ড পূর্ণ + অ্যাপে ফিরে এলে (hidden→visible) অটোমেটিক
-                           "Sending File..." + সার্ভার-ভেরিফাই + ডেলিভারি (কোনো বাটন-চাপ লাগবে না) */
+                        /* 🌐 অ্যাডমিন প্যানেলে 'ডিফল্ট ব্রাউজার' সেট — অ্যাড ইউজারের নিজের ব্রাউজারে খুলবে;
+                           সময় পূর্ণ হলে (hidden→visible / focus ফিরলে) অটোমেটিক "Sending File..." +
+                           সার্ভার-ভেরিফাই + ডেলিভারি (কোনো বাটন-চাপ লাগবে না)।
+                           🔧 ফিক্স: আগে ডেস্কটপে hidden-সংকেত না ধরা পড়লে কাউন্টডাউন শেষ হয়েও কিছু না হয়ে
+                           লিঙ্ক আবার দেখাত — এখন সময় শেষ হলে "⏳ অপেক্ষা করুন" স্টেটে গিয়ে ৩ সেকেন্ডের মাথায়
+                           অটো-ভেরিফাই + ডেলিভারি করবেই (সার্ভারের দেওয়াল-ঘড়িতে wait সেকেন্ড প্রমাণ আছে)।
+                           আর লিঙ্ক ব্লক হয়ে না খুললে ২ সেকেন্ডে বাটন ফিরে আসবে — আটকে থাকার সুযোগ নেই। */
                         tg.openLink(g.link);
+                        setTimeout(function() {
+                            // 🔧 ফলব্যাক: লিঙ্ক খুলেই ইউজার অ্যাপ ছেড়ে যায় (hidden) — ২ সেকেন্ডেও না গেলে লিঙ্ক ব্লকড;
+                            // বাটন ফিরিয়ে আনি যাতে ইউজার নিজে চেপে খুলতে পারে (গেট তখনো চলছে — রিসেট নয়)
+                            if (!adWasHidden && gateOpening && currentGateId === g.gate_id) {
+                                let ob = document.getElementById('adClickBtn');
+                                if (ob && document.getElementById('adModal').style.display !== 'none') {
+                                    gateOpening = false; adAutoTriggered = false;
+                                    ob.innerText = 'বিজ্ঞাপন খুলুন';
+                                    ob.style.display = 'block';
+                                }
+                            }
+                        }, 2000);
                         adCountdownTimer = setInterval(() => {
                             const remain = Math.max(0, Math.ceil((adSettings.ad_wait * 1000 - (Date.now() - adStartTime)) / 1000));
-                            if (remain <= 0 && adWasHidden && adAwayStart === null) { clearInterval(adCountdownTimer); adCountdownTimer = null; autoSendAfterAd(); }
+                            if (remain <= 0) {
+                                clearInterval(adCountdownTimer); adCountdownTimer = null;
+                                if (adWasHidden && adAwayStart === null) {
+                                    autoSendAfterAd();
+                                } else {
+                                    // ⏳ "অপেক্ষা করুন" স্টেট (Gopon Ghor-এর মতো) — লিঙ্ক আবার দেখায় না;
+                                    // ৩ সেকেন্ডের মাথায় অটো-ভেরিফাই + ফাইল ডেলিভারি (সার্ভার wall-clock যাচাই)
+                                    try {
+                                        let ap = document.getElementById('adProgress');
+                                        if (ap) ap.innerHTML = '⏳ <b>অপেক্ষা করুন…</b> বিজ্ঞাপন যাচাই হচ্ছে — ফাইল এই মুহূর্তেই আসছে!';
+                                    } catch(eW) {}
+                                    setTimeout(function() { autoSendAfterAd(); }, 3000);
+                                }
+                            }
                         }, 250);
                     } else {
                         /* 📱 ইন-অ্যাপ অ্যাড-ব্রাউজার (Movie Box-এর সেম সিস্টেম, অ্যাডমিনের ডিফল্ট সেটিং):
@@ -4459,6 +4473,8 @@ async def web_ui(request: Request):
                 adAutoTriggered = true;
                 if (!adBuzzDone) { adBuzzDone = true; vbVibrate('success'); }  // 📳 সময় পুরো হয়ে ফিরে এসেছে — একবারই
                 showSending();  // 📡 ফিরতেই সাথে সাথে "Sending File..." — যাচাই-বাটন/অপেক্ষা কিছুই নেই
+                // ⏳ Gopon Ghor-এর সেম "অপেক্ষা করুন" মেসেজ — যাচাই চলাকালীন ইউজার দেখবে
+                try { document.getElementById('sendingSub').innerText = '⏳ অপেক্ষা করুন — বিজ্ঞাপন যাচাই ও ফাইল প্রস্তুত হচ্ছে…'; } catch(eSub) {}
                 try {
                     // 🛡️ সার্ভার-ভেরিফাই: আসল সময় সার্ভারের হিসাব — ক্লায়েন্ট শুধু ফল দেখায়
                     const res = await fetch('/api/ad/verify', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA})});
@@ -4469,12 +4485,11 @@ async def web_ui(request: Request):
                         if (adRound >= adSettings.ad_count) {
                             finishAdRounds();  // → sendFileRequest: ফাইল ডেলিভারি + অটো-রিডাইরেক্ট + ক্লোজ
                         } else {
-                            // ⏳ অ্যাড-চেইন (Gopon Ghor-এর সেম ফ্লো): এক অ্যাড শেষ → প্যানেল-সেট সেকেন্ড
-                            // (ডিফল্ট ৩) কাউন্টডাউন "Preparing Premium Ad..." স্প্ল্যাশে → পরের অ্যাড
-                            // আপনি-আপনি খুলে যায় (বাটন-চাপ লাগে না; স্ক্রিনে ট্যাপ করলে স্কিপ)
+                            // 🔗 অ্যাড-চেইন (Gopon Ghor-এর সেম ফ্লো): এক অ্যাড শেষ হতেই পরের অ্যাড
+                            // আপনি-আপনি খুলে যায় — কোনো ৩-সেকেন্ড অপেক্ষা নেই (অ্যাডের নিজের কাউন্টডাউনই আছে),
+                            // খোলার আগে শুধু ছোট "Preparing Premium Ad..." স্প্ল্যাশ। সব রাউন্ড শেষ হলেই ফাইল।
                             hideSending();
-                            let gapSec = adSettings.ad_gap || 3;
-                            showChainSplash(gapSec, '✅ অ্যাড সফল! পরের অ্যাড প্রস্তুত হচ্ছে… (' + (adRound + 1) + '/' + adSettings.ad_count + ') — ট্যাপ করলে সাথে সাথে খুলবে', true, function() { openAdLink(); });
+                            openAdLink();
                         }
                     } else {
                         hideSending();
@@ -4590,11 +4605,23 @@ async def web_ui(request: Request):
                         // সেন্ডিং-স্ক্রিন সরিয়ে "বটে যান + START" মোডাল: START চাপলেই ফাইলটা একা একা চলে আসবে (বট কোনো লেখা পাঠাবে না)।
                         hideSending(); closeModal('detailModal'); showStartPrompt();
                     } else if (data.gate_required) {
-                        /* 🛡️ ভেরিফাইড গেট নেই — অ্যাড-গেট মোডাল; অ্যালার্ট শুধু অ্যাড দেখা শেষ করে ফেল করলে */
+                        /* 🛡️ ভেরিফাইড গেট নেই — কিন্তু ইউজার অ্যাড দেখে ফেলেছিল (গেট ফ্লো থেকে এসেছে) আর
+                           সার্ভারে অন্তত ১টা ভেরিফাইড গেট আছে (have > 0) → আর লিঙ্ক-বাটন দেখানো হবে না!
+                           ⏳ "অপেক্ষা করুন" স্প্ল্যাশ দিয়ে বাকি রাউন্ডগুলো আপনি-আপনি খুলে যাবে (Gopon Ghor-এর
+                           সেম ফ্লো) — দ্বিতীয় ধাপ শেষ হলেই ফাইল আরামসে চলে আসবে। have == 0 হলেই শুধু
+                           সাধারণ অ্যাড-মোডাল (ইউজার এখনো কোনো অ্যাড দেখেনি — দেখানোই ঠিক)। */
                         hideSending(); closeModal('detailModal');
-                        if (fromGate) tg.showAlert('⚠️ অ্যাড ভেরিফিকেশন পাওয়া যায়নি! আবার অ্যাড দেখে চেষ্টা করুন।');
-                        resetAdModal();
-                        document.getElementById('adModal').style.display = 'flex';
+                        let haveN = (typeof data.have === 'number') ? data.have : 0;
+                        let needN = (typeof data.need === 'number') ? data.need : adSettings.ad_count;
+                        if (fromGate && haveN > 0) {
+                            adRound = Math.max(0, haveN);  // ✅ যতগুলো ভেরিফাই হয়েছে সেটাই গোনা — ওভারহেড নেই
+                            adSettings.ad_count = Math.max(1, needN);
+                            gateOpening = false; adAutoTriggered = false;
+                            showChainSplash(1, '⏳ অপেক্ষা করুন — বাকি বিজ্ঞাপন প্রস্তুত হচ্ছে… (' + (adRound + 1) + '/' + adSettings.ad_count + ')', false, function() { openAdLink(); });
+                        } else {
+                            resetAdModal();
+                            document.getElementById('adModal').style.display = 'flex';
+                        }
                     } else { hideSending(); tg.showAlert("⚠️ Failed!"); }
                 } catch(e) {
                     /* 🔧 নেটওয়ার্ক-ফেল → অ্যাড-গেট মোডালই দেখাও, ইউজার যেন আটকে না থাকে */
@@ -4636,54 +4663,57 @@ async def web_ui(request: Request):
             const successOfferBtn = document.getElementById('successOfferBtn');
             if(successOfferBtn && !(ADULT_DIRECT_LINKS && ADULT_DIRECT_LINKS.length)) successOfferBtn.style.display = 'none';
             renderSponsorBtns();
-            /* ═══ 🖐️ ড্র্যাগযোগ্য ফ্লোটিং বাটন (Gopon Ghor-এর মতো — মুভমেন্ট করা যায়) ═══
-               চেপে ধরে স্ক্রিনের যেকোনো জায়গায় সরানো যায় (টাচ + মাউস দুটোতেই); অবস্থান
-               localStorage-এ সেভ — অ্যাপ বন্ধ করে খুললেও ঠিক সেই জায়গায় বসে থাকবে।
-               ট্যাপ করলে (না সরালে) আগের মতোই লিংক খোলে — 18+ চ্যানেল জয়েন / টেলিগ্রাম চ্যানেল। */
+            /* ═══ 🖐️ অ্যানিমেটেড ফ্লোটিং মেনু (Gopon Ghor-এর মতো) ═══
+               • চেপে ধরে স্ক্রিনের যেকোনো জায়গায় সরানো যায় (টাচ + মাউস); অবস্থান localStorage-এ সেভ।
+               • ট্যাপ (না সরালে) = মেনু খোলা/বন্ধ — 18+ চ্যানেল + মেইন চ্যানেল লিঙ্ক স্লাইড-আপ অ্যানিমেশনে আসে।
+               • রঙ-অ্যানিমেশন CSS-এই চলে (floatColorFlow) — কমলা→লাল→গোলাপি গ্রেডিয়েন্ট ঘোরে। */
             (function() {
-                document.querySelectorAll('.floating-btn').forEach(function(btn, idx) {
-                    let key = 'vbFloatPos_' + idx;
-                    try {
-                        let saved = JSON.parse(localStorage.getItem(key) || 'null');
-                        if (saved && saved.left != null) { btn.style.left = saved.left; btn.style.top = saved.top; btn.style.right = 'auto'; btn.style.bottom = 'auto'; }
-                    } catch(e) {}
-                    let sx = 0, sy = 0, ox = 0, oy = 0, moved = false, drag = false;
-                    function pos(e) { return (e.touches && e.touches[0]) ? e.touches[0] : e; }
-                    function down(e) { let p = pos(e); sx = p.clientX; sy = p.clientY; let r = btn.getBoundingClientRect(); ox = r.left; oy = r.top; moved = false; drag = true; }
-                    function move(e) {
-                        if (!drag) return;
-                        let p = pos(e);
-                        let dx = p.clientX - sx, dy = p.clientY - sy;
-                        if (!moved && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) { moved = true; btn.classList.add('dragging'); }
-                        if (!moved) return;
-                        try { e.preventDefault(); } catch(e2) {}
-                        let w = btn.offsetWidth || 50;
-                        let nl = Math.max(4, Math.min(window.innerWidth - w - 4, ox + dx));
-                        let nt = Math.max(4, Math.min(window.innerHeight - w - 4, oy + dy));
-                        btn.style.left = nl + 'px'; btn.style.top = nt + 'px';
-                        btn.style.right = 'auto'; btn.style.bottom = 'auto';
+                let menu = document.getElementById('floatMenu');
+                let main = document.getElementById('floatMain');
+                if (!menu || !main) return;
+                let key = 'vbFloatPos_menu';
+                try {
+                    let saved = JSON.parse(localStorage.getItem(key) || 'null');
+                    if (saved && saved.left != null) { menu.style.left = saved.left; menu.style.top = saved.top; menu.style.right = 'auto'; menu.style.bottom = 'auto'; }
+                } catch(e) {}
+                let sx = 0, sy = 0, ox = 0, oy = 0, moved = false, drag = false;
+                function pos(e) { return (e.touches && e.touches[0]) ? e.touches[0] : e; }
+                function down(e) { let p = pos(e); sx = p.clientX; sy = p.clientY; let r = menu.getBoundingClientRect(); ox = r.left; oy = r.top; moved = false; drag = true; }
+                function move(e) {
+                    if (!drag) return;
+                    let p = pos(e);
+                    let dx = p.clientX - sx, dy = p.clientY - sy;
+                    if (!moved && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) { moved = true; menu.classList.add('dragging'); menu.classList.remove('open'); }
+                    if (!moved) return;
+                    try { e.preventDefault(); } catch(e2) {}
+                    let w = main.offsetWidth || 56;
+                    let nl = Math.max(4, Math.min(window.innerWidth - w - 4, ox + dx));
+                    let nt = Math.max(4, Math.min(window.innerHeight - w - 4, oy + dy));
+                    menu.style.left = nl + 'px'; menu.style.top = nt + 'px';
+                    menu.style.right = 'auto'; menu.style.bottom = 'auto';
+                }
+                function up() {
+                    if (!drag) return; drag = false;
+                    menu.classList.remove('dragging');
+                    if (moved) {
+                        try { localStorage.setItem(key, JSON.stringify({ left: menu.style.left, top: menu.style.top })); } catch(e2) {}
+                        // ড্র্যাগ শেষে একবারের জন্য ক্লিক বাতিল — নাহলে সরানো মাত্রই মেনু খুলে যেত
+                        main.addEventListener('click', function kill(ev) { ev.preventDefault(); ev.stopPropagation(); main.removeEventListener('click', kill); }, true);
                     }
-                    function up() {
-                        if (!drag) return; drag = false;
-                        btn.classList.remove('dragging');
-                        if (moved) {
-                            try { localStorage.setItem(key, JSON.stringify({ left: btn.style.left, top: btn.style.top })); } catch(e2) {}
-                            // ড্র্যাগ শেষে একবারের জন্য ক্লিক বাতিল — নাহলে সরানো মাত্রই লিংক খুলে যেত
-                            btn.addEventListener('click', function kill(ev) { ev.preventDefault(); ev.stopPropagation(); btn.removeEventListener('click', kill); }, true);
-                        }
-                    }
-                    btn.addEventListener('touchstart', down, { passive: true });
-                    btn.addEventListener('touchmove', move, { passive: false });
-                    btn.addEventListener('touchend', up);
-                    btn.addEventListener('touchcancel', up);
-                    btn.addEventListener('mousedown', down);
-                    window.addEventListener('mousemove', move);
-                    window.addEventListener('mouseup', up);
-                });
+                }
+                main.addEventListener('touchstart', down, { passive: true });
+                menu.addEventListener('touchmove', move, { passive: false });
+                menu.addEventListener('touchend', up);
+                menu.addEventListener('touchcancel', up);
+                main.addEventListener('mousedown', down);
+                window.addEventListener('mousemove', move);
+                window.addEventListener('mouseup', up);
+                main.addEventListener('click', function(ev) { ev.stopPropagation(); menu.classList.toggle('open'); });
+                document.addEventListener('click', function(ev) { if (menu.classList.contains('open') && !menu.contains(ev.target)) menu.classList.remove('open'); });
             })();
             fetchUserInfo(); loadHomeMovies(1); loadFavorites(); loadTrending();
             // 🎬 সিরিজ পেজিনেশন + গেট সেটিংস (অ্যাডমিন প্যানেল/কমান্ড থেকে সেট করলেই সব ইউজারের কাছে চলে আসে)
-            (async function() { try { const res = await fetch('/api/settings/public'); const s = await res.json(); if (s && s.ok) { adSettings.series_per_page = Math.max(1, s.series_per_page || 10); if (s.ad_wait) adSettings.ad_wait = s.ad_wait; if (s.ad_count) adSettings.ad_count = s.ad_count; if (s.ad_gap) adSettings.ad_gap = s.ad_gap; } } catch(e) {} })();
+            (async function() { try { const res = await fetch('/api/settings/public'); const s = await res.json(); if (s && s.ok) { adSettings.series_per_page = Math.max(1, s.series_per_page || 10); if (s.ad_wait) adSettings.ad_wait = s.ad_wait; if (s.ad_count) adSettings.ad_count = s.ad_count; if (s.ad_gap != null) adSettings.ad_gap = s.ad_gap; } } catch(e) {} })();
             recoverPendingGate();  // 🔧 রিলোড-রিকভারি: চলমান গেট থাকলে অটো-ভেরিফাই করে ফাইল ডেলিভারি
             recoverWatchGate();    // 🔧 রিলোড-রিকভারি: চলমান Watch-গেট থাকলে অটো-ভেরিফাই করে মুভির পেজ
             // শেয়ার ডিপ-লিংক সাপোর্ট: ?startapp=<movieId> দিয়ে অ্যাপ খুললে সরাসরি ওই মুভির ডাউনলোড পেজ
@@ -4763,20 +4793,19 @@ async def list_movies(page: int = 1, q: str = "", uid: int = 0, cat: str = "Home
         {"$addFields": {"title": "$_id"}}  # <--- এই লাইনটি যোগ করা হয়েছে
     ]
     movies = await db.movies.aggregate(pipeline).to_list(limit)
-    # ❤️ 👁 লাইক+ভিউ চিপ (Gopon Ghor-স্টাইল): এই পেজের টাইটেলগুলোর কাউন্ট একবারেই আনা — কার্ডের পোস্টারেই দেখাবে
+    # ❤️ লাইক চিপ (Gopon Ghor-স্টাইল): এই পেজের টাইটেলগুলোর লাইক একবারেই আনা — কার্ডের পোস্টারেই দেখাবে
+    # 👁 ভিউ = রিয়েল ভিউ: পাইপলাইনেই টাইটেলের সব পার্টের clicks যোগ হয়ে আসে ($sum clicks) — ওইটাই দেখানো হয়
     _page_titles = [m["_id"] for m in movies]
-    _likes_map, _views_map = {}, {}
+    _likes_map = {}
     try:
         async for _ld in db.movie_likes.find({"key": {"$in": _page_titles}}):
             _likes_map[_ld["key"]] = len(_ld.get("users", []) or [])
-        async for _vd in db.movie_views.find({"key": {"$in": _page_titles}}):
-            _views_map[_vd["key"]] = int(_vd.get("count", 0) or 0)
     except Exception: pass
     for m in movies:
         m["is_adult"] = "Adult Content" in m.get("categories", [])
         m["files"] = sort_series_files(m["files"])  # 🎬 এপিসোড ন্যাচারাল সর্ট (EP 1,2,...10) — শুধু দেখানোর ক্রম
         m["likes"] = _likes_map.get(m["_id"], 0)   # ❤️ কার্ড-চিপ
-        m["views"] = _views_map.get(m["_id"], 0)   # 👁 কার্ড-চিপ
+        m["views"] = int(m.get("clicks", 0) or 0)  # 👁 রিয়েল ভিউ (আগে অ্যাডমিন-ব্যাজে ছিল, এখন সবার জন্য নিচে)
         # নিচের লাইনে movie_id কনভার্সন করা হয়েছে, এটি ঠিক আছে কিন্তু চেক করে দেখুন
         for f in m["files"]:
             # ফাইল আনলক চেক (🔒 আনলক-উইন্ডো শেষ হলে আবার লক + বাকি-সেকেন্ড পাঠানো হয় — কাউন্টডাউন টাইমারের জন্য)
@@ -4821,15 +4850,14 @@ async def get_movie_by_id(movie_id: str, uid: int = 0):
         _f = {"id": pid, "quality": p.get("quality", "Main"), "is_unlocked": _left > 0}
         if _left > 0: _f["unlock_left"] = _left  # ⏳ কাউন্টডাউন টাইমারের বাকি-সেকেন্ড
         files.append(_f)
-    # ❤️ 👁 ডিটেইলস চিপ (Gopon Ghor-স্টাইল): এই মুভির লাইক + ভিউ কাউন্ট
+    # ❤️ 👁 ডিটেইলস চিপ (Gopon Ghor-স্টাইল): এই মুভির লাইক + রিয়েল ভিউ (সব পার্টের clicks যোগ)
     _ttl = mv.get("title")
     try:
         _ld = await db.movie_likes.find_one({"key": _ttl})
-        _vd = await db.movie_views.find_one({"key": _ttl})
         movie_out_likes = len((_ld or {}).get("users", []) or [])
-        movie_out_views = int((_vd or {}).get("count", 0) or 0)
     except Exception:
-        movie_out_likes, movie_out_views = 0, 0
+        movie_out_likes = 0
+    movie_out_views = sum(int(p.get("clicks", 0) or 0) for p in parts)  # 👁 রিয়েল ভিউ (clicks যোগ)
     files = sort_series_files(files)  # 🎬 এপিসোড ন্যাচারাল সর্ট (ডিপ-লিংকেও ঠিক ক্রম)
     movie_out = {"_id": str(mv["_id"]), "title": mv.get("title"), "photo_id": mv.get("photo_id"), "year": mv.get("year"), "categories": mv.get("categories", []), "files": files, "is_adult": "Adult Content" in mv.get("categories", []), "likes": movie_out_likes, "views": movie_out_views}
     await attach_series_tags([movie_out])  # 🏷️ NEW/END ট্যাগ এমবেড
