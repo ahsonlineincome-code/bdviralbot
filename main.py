@@ -2862,9 +2862,11 @@ async def web_ui(request: Request):
                চেপে ধরে স্ক্রিনের যেকোনো জায়গায় সরানো যায়; ক্লিক করলে 18+ চ্যানেল + মেইন চ্যানেলের
                লিঙ্কগুলো স্লাইড-আপ অ্যানিমেশনে বেরিয়ে আসে (পুরনো দুটো স্থির ফ্লোটিং বাটন বাদ)। */
             .float-menu { position: fixed; right: 15px; bottom: 100px; z-index: 500; display: flex; flex-direction: column; align-items: flex-end; touch-action: none; user-select: none; -webkit-user-select: none; }
-            .float-main { width: 56px; height: 56px; border-radius: 50%; border: 2px solid rgba(255,255,255,.85); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 22px; color: #fff; background: linear-gradient(120deg, #f59e0b, #ef4444, #ec4899, #f59e0b); background-size: 300% 300%; animation: floatColorFlow 3.5s linear infinite, floatGlow 2s ease-in-out infinite; box-shadow: 0 6px 20px rgba(239,68,68,.5); padding: 0; }
-            .float-main .fm-arrow { display: inline-block; transition: transform .28s cubic-bezier(.2,1.6,.4,1); text-shadow: 0 2px 6px rgba(0,0,0,.45); }
-            .float-menu.open .float-main .fm-arrow { transform: rotate(-90deg); }
+            .float-main { width: 56px; height: 56px; border-radius: 50%; border: 2px solid rgba(255,255,255,.85); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 22px; color: #fff; background: linear-gradient(120deg, #f59e0b, #ef4444, #ec4899, #f59e0b); background-size: 300% 300%; animation: floatColorFlow 3.5s linear infinite, floatGlow 2s ease-in-out infinite; box-shadow: 0 6px 20px rgba(239,68,68,.5); padding: 0; transition: opacity .4s ease, filter .4s ease, transform .3s cubic-bezier(.2,1.6,.4,1); }
+            /* 🌙 অটো-হাইড (Gopon Ghor-এর সেম): ২ সেকেন্ড কোনো টাচ না পেলে নিজে নিজে ঝাপসা হয়ে ছোট হয়ে যায় —
+               গ্রেডিয়েন্ট-রঙ টিকে থাকে, শুধু ম্লান + ব্লার; আবার টাচ করলে সাথে সাথে জেগে ওঠে */
+            .float-menu.fm-idle .float-main { opacity: .32; filter: blur(1.6px) saturate(.75); transform: scale(.76); }
+            .float-menu.fm-idle.open .float-main { opacity: 1; filter: none; transform: none; }
             @keyframes floatColorFlow { 0% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
             @keyframes floatGlow { 0%,100% { box-shadow: 0 6px 20px rgba(239,68,68,.5); } 50% { box-shadow: 0 6px 30px rgba(245,158,11,.85); } }
             .float-menu.dragging { transition: none !important; }
@@ -3271,7 +3273,7 @@ async def web_ui(request: Request):
                 <a class="float-item fi-18" href="https://t.me/+W5V9-mn08jMyYTE1" target="_blank"><span class="fi-badge">18+</span> 🔴 18+ চ্যানেল</a>
                 <a class="float-item fi-main" href="https://t.me/addlist/MwbWNafSFK4yZjhl" target="_blank"><span class="fi-badge fi-b2">TG</span> 🚀 মেইন চ্যানেল</a>
             </div>
-            <button class="float-main" id="floatMain" aria-label="চ্যানেল মেনু"><span class="fm-arrow" id="fmArrow">➤</span></button>
+            <button class="float-main" id="floatMain" aria-label="শেয়ার ও চ্যানেল মেনু"><i class="fa-solid fa-share-nodes" id="fmShareIcon"></i></button>
         </div>
 
         <div class="bottom-nav">
@@ -4687,8 +4689,12 @@ async def web_ui(request: Request):
             const successOfferBtn = document.getElementById('successOfferBtn');
             if(successOfferBtn && !(ADULT_DIRECT_LINKS && ADULT_DIRECT_LINKS.length)) successOfferBtn.style.display = 'none';
             renderSponsorBtns();
-            /* ═══ 🖐️ অ্যানিমেটেড ফ্লোটিং মেনু (Gopon Ghor-এর মতো) ═══
-               • চেপে ধরে স্ক্রিনের যেকোনো জায়গায় সরানো যায় (টাচ + মাউস); অবস্থান localStorage-এ সেভ।
+            /* ═══ 🖐️ অ্যানিমেটেড ফ্লোটিং শেয়ার-মেনু (Gopon Ghor-এর সেম সিস্টেম) ═══
+               • শেয়ার আইকনের গ্রেডিয়েন্ট বাটন — চেপে ধরে এক জায়গা থেকে আরেক জায়গায় সরানো যায় (টাচ + মাউস)।
+               • 🔒 ড্র্যাগ-বর্ডার: বটের নামের হেডারের নিচের বর্ডার থেকে নিচের মেনু-বারের উপর পর্যন্ত —
+                 এই বর্ডারের ভিতরেই শুধু সরানো যাবে, অ্যাপের বাইরে/হেডারের উপরে উঠতে পারবে না।
+               • 🌙 অটো-হাইড: স্ক্রিনে ২ সেকেন্ড কোনো টাচ না পেলে নিজে নিজে ঝাপসা (ব্লার+ম্লান+ছোট) হয়ে যায়;
+                 মেনু খোলা অবস্থায় বাইরে টাচ করলে সাথে সাথেই হাইড — বাটনে টাচ করলে আবার জেগে ওঠে।
                • ট্যাপ (না সরালে) = মেনু খোলা/বন্ধ — 18+ চ্যানেল + মেইন চ্যানেল লিঙ্ক স্লাইড-আপ অ্যানিমেশনে আসে।
                • রঙ-অ্যানিমেশন CSS-এই চলে (floatColorFlow) — কমলা→লাল→গোলাপি গ্রেডিয়েন্ট ঘোরে। */
             (function() {
@@ -4696,24 +4702,39 @@ async def web_ui(request: Request):
                 let main = document.getElementById('floatMain');
                 if (!menu || !main) return;
                 let key = 'vbFloatPos_menu';
+                function bounds() {  // 🔒 ড্র্যাগ-বর্ডার: হেডারের (বটের নাম) নিচের বর্ডার থেকে নিচের মেনু-বারের উপর পর্যন্ত
+                    let w = main.offsetWidth || 56;
+                    let hdr = document.querySelector('header');
+                    let nav = document.querySelector('.bottom-nav');
+                    let minY = (hdr ? hdr.getBoundingClientRect().bottom : 0) + 8;
+                    let maxY = nav ? (window.innerHeight - nav.offsetHeight - w - 8) : (window.innerHeight - w - 8);
+                    if (maxY < minY) maxY = minY;
+                    return { minL: 8, maxL: window.innerWidth - w - 8, minY: minY, maxY: maxY };
+                }
+                function clampPos() {  // সেভ করা পজিশনও বর্ডারের ভিতরে আনা হয় — বাইরে বসে থাকতে পারে না
+                    let b = bounds(); let r = menu.getBoundingClientRect();
+                    menu.style.left = Math.max(b.minL, Math.min(b.maxL, r.left)) + 'px';
+                    menu.style.top = Math.max(b.minY, Math.min(b.maxY, r.top)) + 'px';
+                    menu.style.right = 'auto'; menu.style.bottom = 'auto';
+                }
                 try {
                     let saved = JSON.parse(localStorage.getItem(key) || 'null');
                     if (saved && saved.left != null) { menu.style.left = saved.left; menu.style.top = saved.top; menu.style.right = 'auto'; menu.style.bottom = 'auto'; }
                 } catch(e) {}
+                clampPos();  // 🔒 পুরনো সেভ বর্ডারের বাইরে থাকলেও এখন ভিতরে এসে বসবে
                 let sx = 0, sy = 0, ox = 0, oy = 0, moved = false, drag = false;
                 function pos(e) { return (e.touches && e.touches[0]) ? e.touches[0] : e; }
-                function down(e) { let p = pos(e); sx = p.clientX; sy = p.clientY; let r = menu.getBoundingClientRect(); ox = r.left; oy = r.top; moved = false; drag = true; }
+                function down(e) { let p = pos(e); sx = p.clientX; sy = p.clientY; let r = menu.getBoundingClientRect(); ox = r.left; oy = r.top; moved = false; drag = true; wake(); }
                 function move(e) {
                     if (!drag) return;
                     let p = pos(e);
                     let dx = p.clientX - sx, dy = p.clientY - sy;
-                    if (!moved && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) { moved = true; menu.classList.add('dragging'); menu.classList.remove('open'); }
+                    if (!moved && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) { moved = true; menu.classList.add('dragging'); menu.classList.remove('open'); menu.classList.remove('fm-idle'); }
                     if (!moved) return;
                     try { e.preventDefault(); } catch(e2) {}
-                    let w = main.offsetWidth || 56;
-                    let nl = Math.max(4, Math.min(window.innerWidth - w - 4, ox + dx));
-                    let nt = Math.max(4, Math.min(window.innerHeight - w - 4, oy + dy));
-                    menu.style.left = nl + 'px'; menu.style.top = nt + 'px';
+                    let b = bounds();  // 🔒 প্রতি মুভেই বর্ডারে আটকে দেওয়া
+                    menu.style.left = Math.max(b.minL, Math.min(b.maxL, ox + dx)) + 'px';
+                    menu.style.top = Math.max(b.minY, Math.min(b.maxY, oy + dy)) + 'px';
                     menu.style.right = 'auto'; menu.style.bottom = 'auto';
                 }
                 function up() {
@@ -4724,6 +4745,7 @@ async def web_ui(request: Request):
                         // ড্র্যাগ শেষে একবারের জন্য ক্লিক বাতিল — নাহলে সরানো মাত্রই মেনু খুলে যেত
                         main.addEventListener('click', function kill(ev) { ev.preventDefault(); ev.stopPropagation(); main.removeEventListener('click', kill); }, true);
                     }
+                    wake();  // 🌙 ড্র্যাগ শেষে আবার ২ সেকেন্ড গুনে হাইড হবে
                 }
                 main.addEventListener('touchstart', down, { passive: true });
                 menu.addEventListener('touchmove', move, { passive: false });
@@ -4732,8 +4754,16 @@ async def web_ui(request: Request):
                 main.addEventListener('mousedown', down);
                 window.addEventListener('mousemove', move);
                 window.addEventListener('mouseup', up);
-                main.addEventListener('click', function(ev) { ev.stopPropagation(); menu.classList.toggle('open'); });
+                main.addEventListener('click', function(ev) { ev.stopPropagation(); wake(); menu.classList.toggle('open'); });
                 document.addEventListener('click', function(ev) { if (menu.classList.contains('open') && !menu.contains(ev.target)) menu.classList.remove('open'); });
+                // 🌙 অটো-হাইড সিস্টেম: শেষ টাচের ২ সেকেন্ড পর ঝাপসা হয়ে হাইড
+                let idleTimer = null;
+                function wake() { menu.classList.remove('fm-idle'); if (idleTimer) clearTimeout(idleTimer); idleTimer = setTimeout(function() { menu.classList.remove('open'); menu.classList.add('fm-idle'); }, 2000); }
+                // স্ক্রিনের অন্য কোথাও টাচ করলে: খোলা মেনু সাথে সাথেই হাইড + টাইমার রিসেট (মেনুর নিজের টাচ বাদে)
+                document.addEventListener('touchstart', function(ev) { if (!menu.contains(ev.target)) { menu.classList.remove('open'); wake(); } }, { passive: true });
+                document.addEventListener('mousedown', function(ev) { if (!menu.contains(ev.target)) { menu.classList.remove('open'); wake(); } }, true);
+                window.addEventListener('resize', clampPos);  // 📱 স্ক্রিন ঘোরালেও বর্ডারের ভিতরেই থাকবে
+                wake();
             })();
             fetchUserInfo(); loadHomeMovies(1); loadFavorites(); loadTrending();
             // 🎬 সিরিজ পেজিনেশন + গেট সেটিংস (অ্যাডমিন প্যানেল/কমান্ড থেকে সেট করলেই সব ইউজারের কাছে চলে আসে)
