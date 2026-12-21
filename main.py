@@ -810,6 +810,54 @@ async def admin_script_ads_set(d: ScriptAdsSaveModel, auth: bool = Depends(verif
         return {"ok": False, "msg": str(e)}
 
 # ==========================================
+# 🩺 নেটওয়ার্ক-অ্যাড ডায়াগনস্টিক (movieboxx-বটের সেম সিস্টেম — মালিকের "অ্যাড চলতেছে না" সমস্যার
+#    স্থায়ী-সমাধান): মিনি-অ্যাপ থেকে প্রতিটা সাফল্য/ফেল-কারণ রিপোর্ট হয় → প্যানেলে গোনা দেখা যায়।
+# ==========================================
+class NetDiagModel(BaseModel):
+    tag: str = ""
+
+@app.post("/api/ad/net-diag")
+async def ad_net_diag(d: NetDiagModel):
+    try:
+        tag = str(d.tag or "").strip()[:40]
+        if not tag or not re.match(r"^[a-z0-9_]+$", tag): return {"ok": False}
+        day = datetime.datetime.utcnow().strftime("%Y-%m-%d")
+        await db.net_ad_diag.update_one({"day": day}, {"$inc": {tag: 1}}, upsert=True)
+        if random.random() < 0.02:  # ~২% কলে ৭+ দিনের পুরনো ডক অটো-ঝাড়াই (কালেকশন ছোট থাকে)
+            await db.net_ad_diag.delete_many({"day": {"$lt": (datetime.datetime.utcnow() - datetime.timedelta(days=7)).strftime("%Y-%m-%d")}})
+        return {"ok": True}
+    except Exception:
+        return {"ok": False}
+
+NET_DIAG_LABELS = {
+    "net_round_start": "📡 অ্যাড-রাউন্ড শুরু (ডাউনলোড-গেট থেকে ফিরতেই)",
+    "net_pool_empty": "🚫 চালু ট্রিগার-যোগ্য অ্যাড নেই — সব টগল-অফ, বা কোডে data-sdk/data-widget কিছুই নেই",
+    "tads_ok": "✅ TADS অ্যাড চলেছে (ইমপ্রেশন গোনা হয়েছে)",
+    "tads_not_found": "⏳ TADS-এ ওই মুহূর্তে অ্যাড (fill) নেই — পরের রাউন্ডে আবার চেষ্টা হবে",
+    "tads_no_placement": "🎯 TADS Placement ID নেই/ভুল ফরম্যাট — উপরের কার্ডে উইজেট-আইডি বসিয়ে সেভ করুন",
+    "tads_sdk_missing": "⚠️ TADS widget.js লোড হয়নি (~৬ সে-তেও) — নেটওয়ার্ক সমস্যা/স্ক্রিপ্ট-ব্লকার",
+    "tads_err": "⚠️ TADS init/showAd এরর বা অ্যাড খুব তাড়াতাড়ি বন্ধ",
+    "monetag_ok": "✅ Monetag অ্যাড চলেছে",
+    "monetag_sdk_missing": "⚠️ Monetag SDK (show_ ফাংশন) লোড হয়নি — SDK-স্ক্রিপ্ট চালু আছে কি না দেখুন",
+    "monetag_err": "⚠️ Monetag show() এরর বা ফিল নেই",
+}
+
+@app.get("/api/admin/net-diag")
+async def admin_net_diag(auth: bool = Depends(verify_admin)):
+    try:
+        days = [datetime.datetime.utcnow().strftime("%Y-%m-%d"),
+                (datetime.datetime.utcnow() - datetime.timedelta(days=1)).strftime("%Y-%m-%d")]
+        out = {}
+        async for ddoc in db.net_ad_diag.find({"day": {"$in": days}}):
+            for k, v in (ddoc or {}).items():
+                if k not in ("_id", "day"):
+                    try: out[k] = out.get(k, 0) + int(v or 0)
+                    except Exception: pass
+        return {"ok": True, "diag": out, "labels": NET_DIAG_LABELS}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+
+# ==========================================
 # 5. Background Tasks
 # ==========================================
 async def auto_delete_worker():
@@ -2325,6 +2373,12 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                         <button class="btn btn-grad" onclick="saveTadsPlacement()"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
                     </div>
                 </div>
+                <!-- 🩺 অ্যাড ডায়াগনস্টিক (movieboxx-ফ্লো): কোনো অ্যাড না চললে কারণ এখানেই দেখা যাবে -->
+                <div class="card">
+                    <h3><i class="fa-solid fa-stethoscope" style="color:#f59e0b"></i> অ্যাড ডায়াগনস্টিক (আজ + গতকাল) <button class="btn" style="padding:5px 12px;" onclick="fetchNetDiag()"><i class="fa-solid fa-rotate"></i></button></h3>
+                    <div id="netDiagBox" class="sub">লোড হচ্ছে…</div>
+                    <div class="sub" style="margin-top:8px;">💡 মিনি-অ্যাপের প্রতিটা অ্যাড-রাউন্ডের সফলতা/ফেল-কারণ এখানে জমে। মোবাইলে অ্যাপ খুলে একবার ডাউনলোড-ফ্লো চালিয়ে এখানে ↻ চাপুন — কারণটা ধরা পড়ে যাবে: <b>net_pool_empty</b> = চালু ট্রিগার-যোগ্য স্ক্রিপ্টই নেই, <b>tads_not_found</b> = TADS-এ এখন fill নেই, <b>tads_sdk_missing</b> = widget.js লোড হয়নি, <b>tads_no_placement</b> = Placement ID বসানো হয়নি।</div>
+                </div>
                 <div class="card">
                     <h3><i class="fa-solid fa-rotate" style="color:var(--ok)"></i> যেভাবে কাজ করে</h3>
                     <div class="sub">ডাউনলোড গেটের <b>ডাইরেক্ট-লিংক অ্যাড থেকে ইউজার অ্যাপে ফিরে এলেই</b> নিচের লিস্টের চালু স্ক্রিপ্টগুলোর মধ্যে থেকে <b>র‍্যান্ডম রোটেশনে একটা</b> মিনি-অ্যাপের ভিতরে ফুলস্ক্রিন লেয়ারে চলবে। পরপর দুইবার একই নেটওয়ার্ক আসে না — একবার Monetag, পরেরবার TAds এভাবে ঘুরে ঘুরে। ইউজার অ্যাডটা দেখে <b>✕ (ক্রস) চেপে বন্ধ করলেই</b> পরের ধাপের অ্যাড (অ্যাড রাউন্ড ১-এর বেশি হলে) বা সরাসরি ফাইল ডেলিভারি। নতুন নেটওয়ার্ক যোগ করতে ওদের দেওয়া <b>&lt;script&gt; ট্যাগটা হুবহু পেস্ট</b> করে নাম দিয়ে সেভ করুন — সাথে সাথেই রোটেশনে ঢুকে যাবে।</div>
@@ -2543,6 +2597,19 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     if (d.ok) { scriptAds = d.ads || scriptAds; renderScriptAds(); showToast('🎯 TADS Placement ID সেভ হয়েছে' + (v ? ': ' + v : ' (খালি — TAds অ্যাড ট্রিগার হবে না)'), true); } else showToast('সেভ হয়নি: ' + (d.msg || 'ত্রুটি'), false);
                 } catch(e) { showToast('নেটওয়ার্ক ত্রুটি', false); }
             }
+            /* 🩺 অ্যাড ডায়াগনস্টিক লোড (movieboxx-ফ্লো) — কোন অ্যাড চলল/কেন চলেনি সব গোনা */
+            async function fetchNetDiag() {
+                const box = document.getElementById('netDiagBox'); if (!box) return;
+                try { const res = await fetch('/api/admin/net-diag'); const d = await res.json();
+                    if (!d.ok) { box.innerText = 'ডায়াগ লোড ব্যর্থ'; return; }
+                    const labels = d.labels || {}; const diag = d.diag || {};
+                    let html = '';
+                    Object.keys(labels).forEach(function(k) { const v = diag[k] || 0; if (!v) return;
+                        const col = (k.indexOf('_ok') > -1) ? '#00E5A0' : (k === 'net_round_start' ? '#38bdf8' : '#f59e0b');
+                        html += '<div style="display:flex; justify-content:space-between; gap:10px; align-items:center; padding:7px 10px; border:1px solid var(--line); border-radius:8px; margin-top:6px;"><span style="font-size:12px;">' + esc(labels[k]) + '</span><b style="color:' + col + '; font-size:14px;">' + v + '</b></div>'; });
+                    box.innerHTML = html || 'এখনো কোনো রাউন্ড রিপোর্ট হয়নি — মিনি-অ্যাপে একবার ডাউনলোড-ফ্লো চালিয়ে ↻ চাপুন।';
+                } catch(e) { box.innerText = 'ডায়াগ লোড ব্যর্থ'; }
+            }
 
             async function fetchMovies() { try { const res = await fetch('/api/admin/movies'); allMovies = await res.json();
                 document.getElementById('movieTotal').innerText = allMovies.length; renderMovies(allMovies); } catch(e) {} }
@@ -2589,7 +2656,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     else showToast('❌ ' + (r.detail || 'এরর'), false); } catch(e) { showToast('❌ এরর', false); } }
 
             /* ═══ BOOT ═══ */
-            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage(); fetchScriptAds();  // 📺 স্ক্রিপ্ট-অ্যাড লিস্টও বুটে লোড
+            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage(); fetchScriptAds(); fetchNetDiag();  // 📺 স্ক্রিপ্ট-অ্যাড লিস্ট + 🩺 ডায়াগও বুটে লোড
             setInterval(fetchStats, 60000); setInterval(fetchFunnel, 120000);
         </script>
     </body></html>'''
@@ -4623,6 +4690,14 @@ async def web_ui(request: Request):
             const netAdSdkNames = {};       // idx → data-sdk শো-ফাংশনের নাম ('tads' = data-widget রিওয়ার্ডেড) — মাউন্টের সময়ই জমা হয়
             const netAdSdkArgs = {};        // idx → TADS data-widget-এর উইজেট-ID (যেমন 14017)
             try { scriptAdLastIdx = parseInt(sessionStorage.getItem('vbScriptAdLast') || '-1', 10); if (isNaN(scriptAdLastIdx)) scriptAdLastIdx = -1; } catch(eSA0) {}
+            /* 🩺 নেটওয়ার্ক-অ্যাড ডায়াগনস্টিক (movieboxx-বটের সেম সিস্টেম — মালিকের "অ্যাড আসতেছে না" সমস্যার
+               স্থায়ী-সমাধান): প্রতিটা সাফল্য/ফেল-কারণ সার্ভারে রিপোর্ট হয় → অ্যাডমিন প্যানেলের "স্ক্রিপ্ট অ্যাড"
+               ট্যাবে গোনা দেখা যাবে — কেন অ্যাড চলেনি সেটা আর অন্ধকারে গুটিয়ে বসে থাকতে হবে না। */
+            function _netDiag(tag) {
+                try { if (typeof INIT_DATA === 'undefined' || !INIT_DATA) return;
+                    fetch('/api/ad/net-diag', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({initData: INIT_DATA, tag: String(tag || '')})}).catch(function(){});
+                } catch(eDg) {}
+            }
             function netAdSdkCandidates() {
                 // ট্রিগার-যোগ্য অ্যাড = data-sdk (শো-ফাংশন) আছে এমন চালু স্ক্রিপ্ট + data-widget (TADS রিওয়ার্ডেড) আছে এমন চালু স্ক্রিপ্ট
                 return (SCRIPT_ADS || []).map((a, i) => ({a: a, i: i, sdk: netAdSdkNames[i] || '', arg: netAdSdkArgs[i] || ''}))
@@ -4683,29 +4758,39 @@ async def web_ui(request: Request):
                            পরের চালু নেটওয়ার্ক চেষ্টা হবে; আগে init({placement: undefined}) চুপচাপ ব্যর্থ হয়ে
                            পুরো অ্যাড-রাউন্ড খেয়ে ফেলত। সংখ্যা-আইডি = নম্বর, না হলে স্ট্রিং হুবহু যায়। */
                         const _P = String(pick.arg || '').trim();
-                        if (!_P || !/^[A-Za-z0-9_-]+$/.test(_P)) { clearInterval(pollT); try { cb(false); } catch(eP0) {} return; }
-                        /* 🎬 TADS রিওয়ার্ডেড শাখা (অফিসিয়াল API — ওদের widget.js থেকে যাচাইকৃত):
-                           tads.ads.init({placement: data-widget-ID}) → ইউনিট.showAd() — তাদের নিজের
-                           ফুলস্ক্রিন UI, প্রমিস রিজলভ = অ্যাড বন্ধ। */
+                        if (!_P || !/^[A-Za-z0-9_-]+$/.test(_P)) { clearInterval(pollT); try { _netDiag('tads_no_placement'); } catch(eDgP) {} try { cb(false); } catch(eP0) {} return; }
+                        /* 🎬 TADS রিওয়ার্ডেড শাখা (অফিসিয়াল API — ওদের widget.js থেকে যাচাইকৃত, movieboxx-এর সেম কল):
+                           tads.ads.init({placement, onShowReward, onAdsNotFound}) → ctrl.showAd() —
+                           • onShowReward = ইমপ্রেশন গোনা হয়েছে → অ্যাড সত্যিই চলেছে
+                           • onAdsNotFound = এখন অ্যাড (fill) নেই → সাথে সাথে পরের নেটওয়ার্ক (আগে এই কলব্যাক
+                             ছিল না — ফাঁকা ফিডে প্রমিস ঝুলে রাউন্ড খেয়ে ফেলত / কিছুই চলত না) */
                         let T = null;
                         try { T = window.tads; } catch(eWA3) {}
                         if (T && T.ads && typeof T.ads.init === 'function') {
                             clearInterval(pollT);
                             const shownAt = Date.now();
-                            let pr = null;
-                            try { pr = T.ads.init({placement: (/^\\d+$/.test(_P) ? parseInt(_P, 10) : _P)}); } catch(eWA4) { try { cb(false); } catch(eWA5) {} return; }
-                            if (pr && typeof pr.then === 'function') {
-                                pr.then(function(u) {
-                                    let p2 = null;
-                                    try { p2 = (u && typeof u.showAd === 'function') ? u.showAd() : null; } catch(eWA6) { try { cb(false); } catch(eWA7) {} return; }
-                                    if (p2 && typeof p2.then === 'function') {
-                                        p2.then(function() { try { cb(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); } catch(eWA8) {} },
-                                                function() { try { cb(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); } catch(eWA9) {} });
-                                    } else { setTimeout(function() { try { cb(true); } catch(eWA10) {} }, 1500); }  // প্রমিস নেই — বিরতির পরে "দেখাল" ধরা হয়
-                                }, function() { try { cb(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); } catch(eWA11) {} });
-                            } else { setTimeout(function() { try { cb(true); } catch(eWA12) {} }, 1500); }
+                            let nDone = false;  // একবারই সেটল — কলব্যাক আর প্রমিস দুই দিক থেকে ডাবল-cb বন্ধ
+                            const nFin = function(ok) { if (nDone) return; nDone = true; try { cb(!!ok); } catch(eN0) {} };
+                            try {
+                                const pr = T.ads.init({
+                                    placement: (/^\\d+$/.test(_P) ? parseInt(_P, 10) : _P),
+                                    onShowReward: function() { try { _netDiag('tads_ok'); } catch(eDg1) {} setTimeout(function() { nFin(true); }, 400); },
+                                    onAdsNotFound: function() { try { _netDiag('tads_not_found'); } catch(eDg2) {} nFin(false); }
+                                });
+                                if (pr && typeof pr.then === 'function') {
+                                    pr.then(function(u) {
+                                        if (nDone) return;
+                                        let p2 = null;
+                                        try { p2 = (u && typeof u.showAd === 'function') ? u.showAd() : null; } catch(eWA6) { try { _netDiag('tads_err'); } catch(eDg3) {} nFin(false); return; }
+                                        if (p2 && typeof p2.then === 'function') {
+                                            p2.then(function() { nFin(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); },
+                                                    function() { nFin(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); });
+                                        } else { setTimeout(function() { nFin(true); }, 1500); }  // প্রমিস নেই — বিরতির পরে "দেখাল" ধরা হয়
+                                    }, function() { if (Date.now() - shownAt < NET_AD_MIN_SHOWN_MS) { try { _netDiag('tads_err'); } catch(eDg4) {} } nFin(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); });
+                                } else { setTimeout(function() { nFin(true); }, 1500); }
+                            } catch(eWA4) { try { _netDiag('tads_err'); } catch(eDg5) {} nFin(false); return; }
                         } else if (tries > 15) {  // ~৬ সেকেন্ডেও widget.js লোড হয়নি (নেট ফেল)
-                            clearInterval(pollT); try { cb(false); } catch(eWA13) {}
+                            clearInterval(pollT); try { _netDiag('tads_sdk_missing'); } catch(eDg6) {} try { cb(false); } catch(eWA13) {}
                         }
                         return;
                     }
@@ -4715,13 +4800,13 @@ async def web_ui(request: Request):
                         clearInterval(pollT);
                         const shownAt = Date.now();
                         let pr = null;
-                        try { pr = f(); } catch(eWA15) { try { cb(false); } catch(eWA16) {} return; }  // 🎬 নেটওয়ার্কের নিজের ইন্টারস্টিশিয়াল
+                        try { pr = f(); } catch(eWA15) { try { _netDiag('monetag_err'); } catch(eDg7) {} try { cb(false); } catch(eWA16) {} return; }  // 🎬 নেটওয়ার্কের নিজের ইন্টারস্টিশিয়াল
                         if (pr && typeof pr.then === 'function') {
-                            pr.then(function() { try { cb(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); } catch(eWA17) {} },
-                                    function() { try { cb(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); } catch(eWA18) {} });
-                        } else { setTimeout(function() { try { cb(true); } catch(eWA19) {} }, 1500); }
+                            pr.then(function() { if (Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS) { try { _netDiag('monetag_ok'); } catch(eDg8) {} } try { cb(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); } catch(eWA17) {} },
+                                    function() { if (Date.now() - shownAt < NET_AD_MIN_SHOWN_MS) { try { _netDiag('monetag_err'); } catch(eDg9) {} } try { cb(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); } catch(eWA18) {} });
+                        } else { setTimeout(function() { try { _netDiag('monetag_ok'); } catch(eDg10) {} try { cb(true); } catch(eWA19) {} }, 1500); }
                     } else if (tries > 15) {  // ~৬ সেকেন্ডেও SDK লোড হয়নি (নেট ফেল)
-                        clearInterval(pollT); try { cb(false); } catch(eWA20) {}
+                        clearInterval(pollT); try { _netDiag('monetag_sdk_missing'); } catch(eDg11) {} try { cb(false); } catch(eWA20) {}
                     }
                 }, 400);
             }
@@ -4729,7 +4814,8 @@ async def web_ui(request: Request):
                 // 👁️ ইউজার দেখছে তখনই অ্যাড; 🎯 ফিল না থাকলে পরের নেটওয়ার্ক; সবাই ফেল করলে পরের ধাপ — কোনো কাস্টম লেয়ার নেই
                 if (scriptAdBusy) { try { onDone(); } catch(eSA4) {} return; }
                 const pool = netAdSdkCandidates();
-                if (!pool.length) { try { onDone(); } catch(eSA5) {} return; }  // সব টগল-অফ → আগের পুরনো ফ্লো (নেটওয়ার্ক-অ্যাড ছাড়া)
+                if (!pool.length) { try { _netDiag('net_pool_empty'); } catch(eDg0) {} try { onDone(); } catch(eSA5) {} return; }  // সব টগল-অফ → আগের পুরনো ফ্লো (নেটওয়ার্ক-অ্যাড ছাড়া)
+                try { _netDiag('net_round_start'); } catch(eDg1) {}
                 scriptAdBusy = true;
                 netAdGestureSeen = false;
                 let settled = false, safetyT = null, tried = [];
