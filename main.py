@@ -3508,7 +3508,9 @@ async def web_ui(request: Request):
             let uid = tg.initDataUnsafe && tg.initDataUnsafe.user ? tg.initDataUnsafe.user.id : 0; 
             let isUserVip = false; 
             let isAdmin = false; // Admin Variable
-            let activeCat = "Home"; let userFavs = []; let active18Btn = null; let activeFileId = null; let activeIsAdult = false; let adStartTime = 0; let adNativePhase = false;  // 🛡️ নেটিভ-অ্যাড ফেজ (কাউন্টডাউন শেষ → Monetag/TADS চলছে/ভেরিফাই চলছে) — এই সময় blur/focus-হ্যান্ডলার চুপ থাকবে; let currentViewMovies = []; let BOT_USER = "__BOT_USER__"; let currentDetailId = "";
+            // 🛡️ নেটিভ-অ্যাড ফেজ (কাউন্টডাউন শেষ → Monetag/TADS চলছে/ভেরিফাই চলছে) — এই সময় blur/focus-হ্যান্ডলার চুপ থাকবে।
+            // ⚠️ এই লাইনে সব ডিক্লারেশন একসাথে — `//` কমেন্ট কখনো লাইনের মাঝে বসাতে নেই (কমেন্টের পরের অর্ধেক গিলে ফেলে — BOT_USER মৃত্যু-বাগ ছিল)
+            let activeCat = "Home"; let userFavs = []; let active18Btn = null; let activeFileId = null; let activeIsAdult = false; let adStartTime = 0; let adNativePhase = false; let currentViewMovies = []; let BOT_USER = "__BOT_USER__"; let currentDetailId = "";
             // 🛡️ সার্ভার-সাইড গেট স্টেট (Movie Box BD-এর সেম সিস্টেম): gate_id/away-time সার্ভারেই আসল
             let adSettings = { ad_wait: __AD_WAIT__, ad_count: __AD_COUNT__, series_per_page: 10 };
             let currentGateId = null; let gateOpening = false; let adRound = 0; let adBuzzDone = false; let adAutoTriggered = false;  // 📡 অটো-সেন্ড ফ্লো গার্ড (Movie Box-এর সেম সিস্টেম): একবারই ট্রিগার
