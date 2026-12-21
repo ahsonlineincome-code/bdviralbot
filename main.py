@@ -2297,7 +2297,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                             <input id="scriptAdCode" placeholder="&lt;script src='…'&gt;&lt;/script&gt; — পুরো ট্যাগ পেস্ট করুন" style="flex:1; min-width:230px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:#0e1729; color:#fff; font-weight:600; font-size:12px;">
                             <button class="btn btn-grad" onclick="addScriptAd()"><i class="fa-solid fa-plus"></i> যোগ করুন</button>
                         </div>
-                        <div class="sub" style="margin-top:8px;">⚠️ স্ক্রিপ্ট কোডে <b>&lt;/script&gt;</b> পর্যন্ত পুরোটা পেস্ট হয়েছে কিনা দেখে নিন। সর্বোচ্চ ২০টা রাখা যায় — টগল OFF করলে রোটেশন থেকে সাময়িক বাদ, 🗑️ দিলে চিরতরে মুছে যাবে। বদলানো মাত্রই সব ইউজারের অ্যাপে খারিজ/চালু হয়ে যায় (রিস্টার্ট লাগে না)। 💡 <b>কাজ কড়া করে দেখবে যে কোডটা?</b> — <b>data-sdk</b> অ্যাট্রিবিউট আছে এমন কোড (Monetag SDK-স্টাইল, যেমন show_12538104) ডাউনলোডের সময় অটো-ট্রিগার হয় আর ওদের নিজের অ্যাড-বন্ধ হওয়া ধরা পড়ে; <b>data-widget</b> অ্যাট্রিবিউট আছে এমন কোডও (TADS রিওয়ার্ডেড উইজেট, যেমন BD Viral Box = <b>14017</b>) অটো-ট্রিগার হয় — ওদের অফিসিয়াল API: <code>tads.ads.init({placement}) → showAd()</code>; দুটোই নেই এমন কোড শুধু নেটিভ লোড হয় (analytics) — অ্যাড-ফ্লোতে ঢোকে না। 🎛️ <b>টগল = ওই নেটওয়ার্কটা রোটেশনে চালু/বন্ধ</b> — Monetag ↔ TAds পালা করে ঘোরে; একটা বন্ধ করলে বাকিরা চলে, সব বন্ধ করলে আগের পুরনো ফ্লো (নেটওয়ার্ক-অ্যাড ছাড়া)।</div>
+                        <div class="sub" style="margin-top:8px;">⚠️ স্ক্রিপ্ট কোডে <b>&lt;/script&gt;</b> পর্যন্ত পুরোটা পেস্ট হয়েছে কিনা দেখে নিন। সর্বোচ্চ ২০টা রাখা যায় — টগল OFF করলে রোটেশন থেকে সাময়িক বাদ, 🗑️ দিলে চিরতরে মুছে যাবে। বদলানো মাত্রই সব ইউজারের অ্যাপে খারিজ/চালু হয়ে যায় (রিস্টার্ট লাগে না)। 💡 <b>কাজ কড়া করে দেখবে যে কোডটা?</b> — <b>data-sdk</b> অ্যাট্রিবিউট আছে এমন কোড (Monetag SDK-স্টাইল, যেমন show_12538104) ডাউনলোডের সময় অটো-ট্রিগার হয় আর ওদের নিজের অ্যাড-বন্ধ হওয়া ধরা পড়ে; <b>data-widget</b> অ্যাট্রিবিউট আছে এমন কোডও (TADS রিওয়ার্ডেড উইজেট, যেমন BD Viral Box = <b>14017</b>) অটো-ট্রিগার হয় — ওদের অফিসিয়াল API: <code>tads.ads.init({placement}) → showAd()</code>; দুটোই নেই এমন কোড শুধু নেটিভ লোড হয় (analytics) — অ্যাড-ফ্লোতে ঢোকে না। 🎛️ <b>টগল = ওই নেটওয়ার্কটা রোটেশনে চালু/বন্ধ</b> — Monetag ↔ TAds পালা করে ঘোরে; একটা বন্ধ করলে বাকিরা চলে, সব বন্ধ করলে আগের পুরনো ফ্লো (নেটওয়ার্ক-অ্যাড ছাড়া — ডাইরেক্ট-লিংক → সরাসরি ভিডিও)। 👁️ <b>নতুন ফ্লো:</b> অ্যাড চলবে শুধু ইউজার অ্যাপে ফিরে দেখছে অবস্থায় — বাইরে থাকাকালীন টাইমার শেষ হলেও চুপচাপ চলবে না, ইউজার ফিরতেই পপ; আর পিক করা নেটওয়ার্কে ফিল না থাকলে (অ্যাড ১.২ সে-র কম চললে) সাথে সাথে পরের চালু নেটওয়ার্ক চেষ্টা হয় — কোনো রাউন্ড বৃথা যায় না। ➕ <b>নতুন নেটওয়ার্ক বা নতুন আইডি যোগ করতে</b>: উপরের নাম+কোড ফিল্ডে পেস্ট করে "যোগ করুন" — data-sdk বা data-widget আট্রিবিউট থাকলেই সেটা রোটেশনে ঢুকে যাবে (যেমন TADS-এর আরেকটা উইজেট: data-widget='নতুন-উইজেট-ID')।</div>
                     </div>
                 </div>
             </section>
@@ -4526,6 +4526,9 @@ async def web_ui(request: Request):
                            আবার "বিজ্ঞাপন খুলুন" বাটন। অ্যাডস আসবে এই বটের নিজের পুল থেকে (র‍্যান্ডম রোটেশন)।
                            ⏳ Gopon Ghor-স্টাইল: খোলার আগে ছোট "Preparing Premium Ad..." স্প্ল্যাশ। */
                         showChainSplash(1, 'প্রিমিয়াম অ্যাড প্রস্তুত হচ্ছে… অপেক্ষা করুন', false, function() {
+                            /* 👁️ এই cb টাইমার-শেষেই ফায়ার করতে পারে (ইউজার তখনও অ্যাড-পেজে) — তবে
+                               runNetworkAdThen-এর দর্শক-গেট নিজেই ইউজার-ফিরতে অপেক্ষা করে; অ্যাপে ফিরতেই
+                               নেটওয়ার্কের অ্যাড পপ করবে (মালিকের নির্দেশ: ইউজারের চোখের সামনেই অ্যাড)। */
                             inappAdOpenUI_(g.link, adSettings.ad_wait, 'generic', function() { adNativePhase = true; runNetworkAdThen(function() { autoSendAfterAd(); }); }, function() {
                                 // ↩️ ব্যাক = গেট-বাতিল — চলমান সার্ভার-গেট abort + মোডাল রিসেট
                                 gateOpening = false; adAutoTriggered = false;
@@ -4544,18 +4547,24 @@ async def web_ui(request: Request):
             /* ═══ 📺 নেটিভ অ্যাড-নেটওয়ার্ক ইন্টিগ্রেশন (Monetag / TADS — টেলিগ্রাম মিনি-অ্যাপ অফিসিয়াল) ═══
                মালিকের নির্দেশ: এখানে আমাদের বানানো কোনো "মিনি-অ্যাপ স্টাইল" অ্যাড লেয়ার/স্কিপ-বাটন চলবে না —
                Monetag আর TADS নিজেরাই মিনি-অ্যাপ সাপোর্ট করে, তাই তাদের নিজের SDK/উইজেট-ই নিজেদের UI দিয়ে
-               অ্যাড দেখাবে (তাদের নিজেদের ক্লোজ-বাটনসহ)। ফ্লো: ডাইরেক্ট লিংক → অ্যাপে ফিরতেই নেটওয়ার্কের
-               অ্যাড → তাদের ক্লোজ হলেই (শো-ফাংশনের প্রমিস রিজলভ) ভেরিফাই + ফাইল ডেলিভারি।
+               অ্যাড দেখাবে (তাদের নিজেদের ক্লোজ-বাটনসহ)।
+               👁️ মালিকের নির্দেশ ১ (দর্শক-গেট): অ্যাড চলবে শুধু তখনই, যখন ইউজার সত্যিই অ্যাপে ফিরে এসে দেখছে
+                 (visible + focus, নয়তো টাচ-সংকেত)। ডাইরেক্ট-লিংকে থাকাকালীন টাইমার শেষ হলেও অ্যাড আর
+                 চুপচাপ চলবে না (চোখে পড়ে না, রাউন্ড বৃথা) — ইউজার অ্যাপে ফিরতেই অ্যাড পপ করবে।
+               🎯 মালিকের নির্দেশ ২ (ফলব্যাক-চেইন): পিক করা নেটওয়ার্কের প্রমিস ১.২ সেকেন্ডের কমে সেটল =
+                 অ্যাড দেখায়নি (ফিল নেই/এরর) → সাথে সাথে পরের চালু নেটওয়ার্ক চেষ্টা; সবাই ফেল করলে পরের
+                 ধাপ। এক নেটওয়ার্কের ফাঁকা ফিড আর কোনো রাউন্ড খেয়ে ফেলবে না — Monetag ফেল → TADS, TADS
+                 ফেল → Monetag।
                • অফিসিয়াল নিয়ম (docs.monetag.com / tads.me): এক জোনের SDK পেজে একবারই থাকে — তাই সব চালু
                  স্ক্রিপ্ট সার্ভার থেকেই <head>-এ বসে (TADS-এর "in <head>, before other scripts" নিয়মসহ) —
                  পেজ-লোডেই প্রি-লোড হয়ে অ্যাড সাথে সাথে আসে।
-               • data-sdk থাকা স্ক্রিপ্টের শো-ফাংশন (যেমন show_12538104) প্রমিস দেয় — রিজলভ = অ্যাড বন্ধ
-                 → তখনই পরের ধাপ; রিজেক্ট (ফিড খালি/টাইমআউট) হলেও ইউজার আটকাবে না — .then(দুই-দিকেই)।
-               • TADS-এর রিওয়ার্ডেড উইজেট (data-widget আট্রিবিউট, যেমন "14017" — BD Viral Box): মাউন্টই
-                 যথেষ্ট নয় — অ্যাড আনতে তাদের অফিসিয়াল API লাগে: tads.ads.init({placement}) → unit.showAd()
-                 (ওদের widget.js-এর সোর্স থেকে যাচাইকৃত; শো-ফাংশন মতোই প্রমিস-ভিত্তিক)। তাই এই এন্ট্রিও
-                 ট্রিগার-যোগ্য — Monetag ↔ TAds র‍্যান্ডম রোটেশনে দুটোই ঘুরবে; প্যানেলের টগল দিয়ে যেকোনো
-                 একটা বন্ধ করলে বাকিরা চলবে, সব বন্ধ করলে আগের পুরনো ফ্লো (নেটওয়ার্ক-অ্যাড ছাড়া)। */
+               • data-sdk থাকা স্ক্রিপ্টের শো-ফাংশন (যেমন show_12538104) প্রমিস দেয় — রিজলভ = অ্যাড বন্ধ।
+               • TADS-এর রিওয়ার্ডেড উইজেট (data-widget আট্রিবিউট, যেমন "14017" — BD Viral Box): অ্যাড আনতে
+                 তাদের অফিসিয়াল API: tads.ads.init({placement}) → unit.showAd() (ওদের widget.js সোর্স থেকে
+                 যাচাইকৃত; শো-ফাংশন মতোই প্রমিস-ভিত্তিক)।
+               • 🎛️ প্যানেল-কন্ট্রোল: "স্ক্রিপ্ট অ্যাড" ট্যাবে প্রত্যেক নেটওয়ার্কের আলাদা টগল — একটা বন্ধ করলে
+                 বাকিরা চলবে, সব বন্ধ করলে আগের পুরনো ফ্লো (নেটওয়ার্ক-অ্যাড ছাড়া, ডাইরেক্ট-লিংক → ভিডিও);
+                 নতুন নেটওয়ার্ক/নতুন আইডি যোগ করা যায় যত খুশি (data-sdk/data-widget আট্রিবিউটসহ কোড)। */
             const SCRIPT_ADS = __SCRIPT_ADS_JSON__;
             let scriptAdBusy = false;
             let scriptAdLastIdx = -1;
@@ -4592,66 +4601,111 @@ async def web_ui(request: Request):
                     } catch(eSA1) {}
                 });
             }
-            function pickNetAd() {
-                const pool = netAdSdkCandidates();
-                if (!pool.length) return null;
-                if (pool.length === 1) { scriptAdLastIdx = pool[0].i; try { sessionStorage.setItem('vbScriptAdLast', String(pool[0].i)); } catch(eSA2) {} return pool[0]; }
-                // 🎲 র‍্যান্ডম রোটেশন: শেষবার যেটা চলেছে সেটা বাদ — বাকিদের মধ্যে র‍্যান্ডম
-                let cands = pool.filter(x => x.i !== scriptAdLastIdx);
-                if (!cands.length) cands = pool;
-                const pick = cands[Math.floor(Math.random() * cands.length)];
-                scriptAdLastIdx = pick.i;
-                try { sessionStorage.setItem('vbScriptAdLast', String(pick.i)); } catch(eSA3) {}
-                return pick;
+            /* 👁️ দর্শক-গেট (মালিকের নির্দেশ): "ইউজার দেখছে" সংকেত — পেজ visible + focused; কিছু ওয়েবভিউতে
+               focus-সংকেত অনির্ভরযোগ্য, তাই ইউজারের যেকোনো টাচ/ক্লিক/কি-প্রেসও "দেখছে" হিসেবে গণ্য। */
+            let NET_AD_MIN_SHOWN_MS = 1200;  // প্রমিস এর চেয়ে দ্রুত সেটল = অ্যাড আসলে দেখায়নি (ফিল নেই/এরর)
+            let NET_AD_WATCH_MAX_MS = 120000;  // ইউজার ২ মিনিটেও না ফিরলে অ্যাড ছাড়াই পরের ধাপ (আটকাবে না)
+            let netAdGestureSeen = false;
+            function netAdWatchBind_() {
+                ['pointerdown', 'touchstart', 'keydown'].forEach(function(ev) {
+                    try { document.addEventListener(ev, function() { netAdGestureSeen = true; }, {passive: true}); } catch(eWA0) {}
+                });
             }
-            function runNetworkAdThen(onDone) {
-                // নেটওয়ার্কের নিজের অ্যাড (তাদের নিজের UI + নিজের ক্লোজ) চালিয়ে শেষ হলে পরের ধাপ — কোনো কাস্টম লেয়ার নেই
-                if (scriptAdBusy) { try { onDone(); } catch(eSA4) {} return; }
-                const pick = pickNetAd();
-                if (!pick) { try { onDone(); } catch(eSA5) {} return; }  // ট্রিগার-যোগ্য SDK নেই → সরাসরি পরের ধাপ
-                scriptAdBusy = true;
-                let settled = false;
-                const finish = function() { if (settled) return; settled = true; scriptAdBusy = false; clearTimeout(safetyT); try { onDone(); } catch(eSA6) {} };
-                const safetyT = setTimeout(finish, NET_AD_SAFETY_MS);  // 🛟 প্রমিস ঝুললেও ইউজার আটকাবে না
+            function netAdWatchingNow() {
+                let vis = true, foc = true;
+                try { vis = !document.hidden; } catch(eWA1) {}
+                try { foc = document.hasFocus(); } catch(eWA2) { foc = true; }
+                return vis && (foc || netAdGestureSeen);
+            }
+            /* 🎬 একটা নেটওয়ার্কের অ্যাড চালানো — SDK-লোড পোলিংসহ; cb(shown): অ্যাড সত্যিই দেখাল (≥
+               NET_AD_MIN_SHOWN_MS চলেছিল) = true; ফিল নেই/এরর/SDK লোড হয়নি = false → চেইন পরেরটা চাইবে। */
+            function runOneNetAd(pick, cb) {
                 let tries = 0;
                 const pollT = setInterval(function() {
                     tries++;
-                    /* 🎬 TADS রিওয়ার্ডেড শাখা (অফিসিয়াল API — ওদের widget.js থেকে যাচাইকৃত):
-                       tads.ads.init({placement: data-widget-ID}) → ইউনিট.showAd() — তাদের নিজের ফুলস্ক্রিন
-                       UI, প্রমিস রিজলভ = অ্যাড বন্ধ; রিজেক্ট (ফ্রিকোয়েন্সি-ক্যাপ/ফিড খালি) = অ্যাড ফেল — দুই-দিকেই এগোবে। */
                     if (pick.sdk === 'tads') {
+                        /* 🎬 TADS রিওয়ার্ডেড শাখা (অফিসিয়াল API — ওদের widget.js থেকে যাচাইকৃত):
+                           tads.ads.init({placement: data-widget-ID}) → ইউনিট.showAd() — তাদের নিজের
+                           ফুলস্ক্রিন UI, প্রমিস রিজলভ = অ্যাড বন্ধ। */
                         let T = null;
-                        try { T = window.tads; } catch(eSA7) {}
+                        try { T = window.tads; } catch(eWA3) {}
                         if (T && T.ads && typeof T.ads.init === 'function') {
                             clearInterval(pollT);
-                            try {
-                                const pr = T.ads.init({placement: parseInt(pick.arg, 10) || undefined});  // 🎬 placement = data-widget (14017)
-                                if (pr && typeof pr.then === 'function') {
-                                    pr.then(function(u) {
-                                        try { const p2 = (u && typeof u.showAd === 'function') ? u.showAd() : null; if (p2 && p2.then) p2.then(finish, finish); else finish(); } catch(eSA8) { finish(); }
-                                    }, finish);
-                                } else finish();
-                            } catch(eSA9) { finish(); }
-                        } else if (tries > 15) {  // ~৬ সেকেন্ডেও widget.js লোড হয়নি (নেট ফেল) — ইউজারকে আটকাই না
-                            clearInterval(pollT); finish();
+                            const shownAt = Date.now();
+                            let pr = null;
+                            try { pr = T.ads.init({placement: parseInt(pick.arg, 10) || undefined}); } catch(eWA4) { try { cb(false); } catch(eWA5) {} return; }
+                            if (pr && typeof pr.then === 'function') {
+                                pr.then(function(u) {
+                                    let p2 = null;
+                                    try { p2 = (u && typeof u.showAd === 'function') ? u.showAd() : null; } catch(eWA6) { try { cb(false); } catch(eWA7) {} return; }
+                                    if (p2 && typeof p2.then === 'function') {
+                                        p2.then(function() { try { cb(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); } catch(eWA8) {} },
+                                                function() { try { cb(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); } catch(eWA9) {} });
+                                    } else { setTimeout(function() { try { cb(true); } catch(eWA10) {} }, 1500); }  // প্রমিস নেই — বিরতির পরে "দেখাল" ধরা হয়
+                                }, function() { try { cb(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); } catch(eWA11) {} });
+                            } else { setTimeout(function() { try { cb(true); } catch(eWA12) {} }, 1500); }
+                        } else if (tries > 15) {  // ~৬ সেকেন্ডেও widget.js লোড হয়নি (নেট ফেল)
+                            clearInterval(pollT); try { cb(false); } catch(eWA13) {}
                         }
                         return;
                     }
                     let f = null;
-                    try { f = window[pick.sdk]; } catch(eSA10) {}
+                    try { f = window[pick.sdk]; } catch(eWA14) {}
                     if (typeof f === 'function') {
                         clearInterval(pollT);
-                        try {
-                            const pr = f();  // 🎬 নেটওয়ার্কের নিজের ইন্টারস্টিশিয়াল — তাদের নিজের UI, তাদের নিজের ক্লোজ-বাটন
-                            if (pr && typeof pr.then === 'function') pr.then(finish, finish);  // রিজলভ = অ্যাড বন্ধ; রিজেক্ট = অ্যাড ফেল — তবু এগোবে
-                            else setTimeout(finish, 1500);  // প্রমিস না দিলে সামান্য বিরতি দিয়েই এগোনো
-                        } catch(eSA11) { finish(); }
-                    } else if (tries > 15) {  // ~৬ সেকেন্ডেও SDK লোড হয়নি (নেট ফেল) — ইউজারকে আটকাই না
-                        clearInterval(pollT); finish();
+                        const shownAt = Date.now();
+                        let pr = null;
+                        try { pr = f(); } catch(eWA15) { try { cb(false); } catch(eWA16) {} return; }  // 🎬 নেটওয়ার্কের নিজের ইন্টারস্টিশিয়াল
+                        if (pr && typeof pr.then === 'function') {
+                            pr.then(function() { try { cb(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); } catch(eWA17) {} },
+                                    function() { try { cb(Date.now() - shownAt >= NET_AD_MIN_SHOWN_MS); } catch(eWA18) {} });
+                        } else { setTimeout(function() { try { cb(true); } catch(eWA19) {} }, 1500); }
+                    } else if (tries > 15) {  // ~৬ সেকেন্ডেও SDK লোড হয়নি (নেট ফেল)
+                        clearInterval(pollT); try { cb(false); } catch(eWA20) {}
                     }
                 }, 400);
             }
+            function runNetworkAdThen(onDone) {
+                // 👁️ ইউজার দেখছে তখনই অ্যাড; 🎯 ফিল না থাকলে পরের নেটওয়ার্ক; সবাই ফেল করলে পরের ধাপ — কোনো কাস্টম লেয়ার নেই
+                if (scriptAdBusy) { try { onDone(); } catch(eSA4) {} return; }
+                const pool = netAdSdkCandidates();
+                if (!pool.length) { try { onDone(); } catch(eSA5) {} return; }  // সব টগল-অফ → আগের পুরনো ফ্লো (নেটওয়ার্ক-অ্যাড ছাড়া)
+                scriptAdBusy = true;
+                netAdGestureSeen = false;
+                let settled = false, safetyT = null, tried = [];
+                const finish = function() { if (settled) return; settled = true; scriptAdBusy = false; if (safetyT) clearTimeout(safetyT); try { onDone(); } catch(eSA6) {} };
+                /* 🧠 ধাপ ১ (দর্শক-গেট): ইউজার অ্যাপে ফিরে দেখছে কি না — না দেখলে অপেক্ষা; ফিরতেই অ্যাড
+                   চলবে। ২ মিনিটেও না ফিরলে সেফটি-ক্যাপ এগিয়ে দেবে — ইউজার কখনো আটকাবে না। */
+                const t0 = Date.now();
+                const watchT = setInterval(function() {
+                    if (settled) { clearInterval(watchT); return; }
+                    if (netAdWatchingNow() || Date.now() - t0 >= NET_AD_WATCH_MAX_MS) {
+                        clearInterval(watchT);
+                        tryNext();
+                    }
+                }, 400);
+                /* 🧠 ধাপ ২ (রোটেশন + ফলব্যাক-চেইন): শেষবারের নেটওয়ার্ক বাদ — বাকিদের মধ্যে র‍্যান্ডম পিক;
+                   "অ্যাড দেখায়নি" হলে পরের নেটওয়ার্ক; প্রথম অ্যাড শুরুর সময় থেকেই ৪৫ সে-র সেফটি-ক্যাপ। */
+                function tryNext() {
+                    if (settled) return;
+                    const rest = pool.filter(x => tried.indexOf(x.i) < 0);
+                    if (!rest.length) { finish(); return; }  // সব নেটওয়ার্ক ফেল → পরের ধাপ (আটকাবে না)
+                    let cands = rest.filter(x => x.i !== scriptAdLastIdx);
+                    if (!cands.length) cands = rest;
+                    const pick = cands[Math.floor(Math.random() * cands.length)];
+                    scriptAdLastIdx = pick.i;
+                    try { sessionStorage.setItem('vbScriptAdLast', String(pick.i)); } catch(eSA21) {}
+                    if (!safetyT) safetyT = setTimeout(finish, NET_AD_SAFETY_MS);  // 🛟 প্রমিস ঝুললেও ইউজার আটকাবে না
+                    runOneNetAd(pick, function(shown) {
+                        if (settled) return;
+                        tried.push(pick.i);
+                        if (shown) { finish(); return; }  // ✅ অ্যাড সত্যিই দেখাল (≥১.২ সে চলেছিল) → পরের ধাপ
+                        tryNext();  // ওই নেটওয়ার্কে ফিল নেই → পরের নেটওয়ার্ক
+                    });
+                }
+            }
             mountNetAdScripts();  // 🚀 অ্যাপ খুলতেই সব নেটওয়ার্ক নেটিভ লোড (প্রি-লোড — অ্যাড সাথে সাথে আসবে)
+            netAdWatchBind_();    // 👁️ টাচ/ক্লিক-শোনা চালু — "ইউজার দেখছে" সংকেতের ফলব্যাক
 
             // 📡 মালিকের নতুন অটো-সেন্ড ফ্লো (Movie Box-এর সেম সিস্টেম): ১০ সেকেন্ড শেষ হয়ে অ্যাপে ফিরতেই — কোনো বাটন চাপা লাগবে না।
             // সাথে সাথে "Sending File..." দেখিয়ে সার্ভার-ভেরিফাই → সব রাউন্ড শেষ হলে ফাইল ডেলিভারি;
