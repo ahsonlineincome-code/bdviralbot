@@ -371,6 +371,33 @@ async def get_setting(key, default=None):
         if k in doc: return doc[k]
     return default
 
+# ═══ 📺 স্ক্রিপ্ট-অ্যাড লেয়ার (টেলিগ্রাম মিনি-অ্যাপের ভিতরের অ্যাড নেটওয়ার্ক — Monetag / TAds ইত্যাদি) ═══
+# ফ্লো (মালিকের নির্দেশ): ডাউনলোড গেটের ডাইরেক্ট-লিংক অ্যাড থেকে ইউজার অ্যাপে ফিরে এলেই এই লিস্টের
+# চালু স্ক্রিপ্টগুলোর মধ্যে থেকে র‍্যান্ডম রোটেশনে একটা ফুলস্ক্রিন লেয়ারে চলবে (পরপর দুইবার একই
+# নেটওয়ার্ক আসে না — একবার Monetag, পরের বার TAds এভাবে ঘুরে)। ইউজার ✕ (ক্রস) চেপে বন্ধ করলেই
+# পরের ধাপের অ্যাড বা ফাইল ডেলিভারি। অ্যাডমিন প্যানেলের "স্ক্রিপ্ট অ্যাড" ট্যাব থেকে যত খুশি নতুন
+# নেটওয়ার্কের <script> ট্যাগ যোগ/বাদ/চালু-বন্ধ করা যায়।
+DEFAULT_SCRIPT_ADS = [
+    {"name": "Monetag", "on": True,
+     "code": "<script src='//libtl.com/sdk.js' data-zone='12538104' data-sdk='show_12538104'></script>"},
+    {"name": "TAds", "on": True,
+     "code": "<script src=\"https://w.tads.me/widget.js\" data-app=\"app_FIqGUjGnTbpoBIEi\"></script>"},
+]
+
+async def script_ads_get() -> list:
+    try:
+        v = await get_setting("script_ads", None)
+        if isinstance(v, list) and v:
+            out = []
+            for a in v:
+                if isinstance(a, dict) and str(a.get("code") or "").strip():
+                    out.append({"name": str(a.get("name") or "অ্যাড")[:40], "code": str(a.get("code"))[:4000], "on": bool(a.get("on", True))})
+            if out:
+                return out
+    except Exception:
+        pass
+    return [dict(a) for a in DEFAULT_SCRIPT_ADS]
+
 def verify_admin(credentials: HTTPBasicCredentials = Depends(security)):
     correct_username = secrets.compare_digest(credentials.username, "admin")
     correct_password = secrets.compare_digest(credentials.password, ADMIN_PASS)
@@ -734,6 +761,28 @@ async def admin_links(d: AdminLinkModel, auth: bool = Depends(verify_admin)):
         else: return {"ok": False, "msg": "bad_action"}
         cfg = await db.settings.find_one({"id": "adult_direct_links"})
         return {"ok": True, "links": (cfg or {}).get("links", []) or []}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+
+class ScriptAdsSaveModel(BaseModel):
+    ads: list[dict] = []  # 📺 [{name, code, on}, ...] — প্যানেল থেকে পুরো লিস্ট একবারে সেভ
+
+@app.get("/api/admin/script-ads")
+async def admin_script_ads_get(auth: bool = Depends(verify_admin)):
+    return {"ok": True, "ads": await script_ads_get()}
+
+@app.post("/api/admin/script-ads")
+async def admin_script_ads_set(d: ScriptAdsSaveModel, auth: bool = Depends(verify_admin)):
+    try:
+        clean = []
+        for a in (d.ads or [])[:20]:  # 📺 সর্বোচ্চ ২০টা — রোটেশন যেন অর্থবহ থাকে
+            name = str(a.get("name") or "").strip()[:40] or f"অ্যাড {len(clean) + 1}"
+            code = str(a.get("code") or "").strip()[:4000]
+            if not code:
+                continue
+            clean.append({"name": name, "code": code, "on": bool(a.get("on", True))})
+        await db.settings.update_one({"id": "script_ads"}, {"$set": {"value": clean}}, upsert=True)
+        return {"ok": True, "ads": clean}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
 
@@ -2126,6 +2175,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 <button class="tab-btn active" data-tab="overview" onclick="showTab('overview', this)"><i class="fa-solid fa-chart-pie"></i> ওভারভিউ</button>
                 <button class="tab-btn" data-tab="ads" onclick="showTab('ads', this)"><i class="fa-solid fa-bullhorn"></i> অ্যাডস ম্যানেজার</button>
                 <button class="tab-btn" data-tab="gate" onclick="showTab('gate', this)"><i class="fa-solid fa-shield-halved"></i> গেট সেটিংস</button>
+                <button class="tab-btn" data-tab="scriptads" onclick="showTab('scriptads', this)"><i class="fa-solid fa-tv"></i> স্ক্রিপ্ট অ্যাড</button>
                 <button class="tab-btn" data-tab="movies" onclick="showTab('movies', this)"><i class="fa-solid fa-film"></i> মুভি</button>
             </div>
         </div>
@@ -2262,6 +2312,24 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 <div class="note">🛡️ <b>সিস্টেমটা যেভাবে চলে (Movie Box BD-এর মতো):</b> প্রতিটি ডাউনলোড ক্লিকে fresh গেট → সার্ভার র‍্যান্ডম লিংক দেয় → ইউজার অ্যাড পেজে থাকার সময় সার্ভারে জমা হয় (visibility + blur-বিকন, PC-তেও কাজ করে) → ফিরে এসে সার্ভার যাচাই করে → ভেরিফাইড গেট ছাড়া /api/send ফাইল দেয় না। গেটে কোনো টাইম-লিমিট নেই — যখন ভেরিফাই করবে তখনই। সময়ের আগে ফিরলে "আবার চেষ্টা করুন" মেসেজ। VIP ইউজার গেট-ফ্রি। আনলক ১৫ মিনিট valid — একবার ডেলিভারির পর গেট খরচ হয়ে যায় (রিপ্লে বন্ধ)।</div>
             </section>
 
+            <!-- ═══════════════ 📺 স্ক্রিপ্ট অ্যাড (মিনি-অ্যাপ অ্যাড নেটওয়ার্ক — Monetag/TAds) ═══════════════ -->
+            <section id="sec-scriptads" class="sec">
+                <h2 class="sec-title"><i class="fa-solid fa-tv"></i> স্ক্রিপ্ট অ্যাড — মিনি অ্যাপের ভিতরের অ্যাড লেয়ার</h2>
+                <div class="card">
+                    <h3><i class="fa-solid fa-rotate" style="color:var(--ok)"></i> যেভাবে কাজ করে</h3>
+                    <div class="sub">ডাউনলোড গেটের <b>ডাইরেক্ট-লিংক অ্যাড থেকে ইউজার অ্যাপে ফিরে এলেই</b> নিচের লিস্টের চালু স্ক্রিপ্টগুলোর মধ্যে থেকে <b>র‍্যান্ডম রোটেশনে একটা</b> মিনি-অ্যাপের ভিতরে ফুলস্ক্রিন লেয়ারে চলবে। পরপর দুইবার একই নেটওয়ার্ক আসে না — একবার Monetag, পরেরবার TAds এভাবে ঘুরে ঘুরে। ইউজার অ্যাডটা দেখে <b>✕ (ক্রস) চেপে বন্ধ করলেই</b> পরের ধাপের অ্যাড (অ্যাড রাউন্ড ১-এর বেশি হলে) বা সরাসরি ফাইল ডেলিভারি। নতুন নেটওয়ার্ক যোগ করতে ওদের দেওয়া <b>&lt;script&gt; ট্যাগটা হুবহু পেস্ট</b> করে নাম দিয়ে সেভ করুন — সাথে সাথেই রোটেশনে ঢুকে যাবে।</div>
+                    <div id="scriptAdsList" style="margin-top:12px; display:flex; flex-direction:column; gap:10px;"></div>
+                    <div style="margin-top:14px; border-top:1px dashed var(--line); padding-top:14px;">
+                        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+                            <input id="scriptAdName" placeholder="নাম (যেমন: Monetag)" style="flex:0 0 170px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:#0e1729; color:#fff; font-weight:700; font-size:13px;">
+                            <input id="scriptAdCode" placeholder="&lt;script src='…'&gt;&lt;/script&gt; — পুরো ট্যাগ পেস্ট করুন" style="flex:1; min-width:230px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:#0e1729; color:#fff; font-weight:600; font-size:12px;">
+                            <button class="btn btn-grad" onclick="addScriptAd()"><i class="fa-solid fa-plus"></i> যোগ করুন</button>
+                        </div>
+                        <div class="sub" style="margin-top:8px;">⚠️ স্ক্রিপ্ট কোডে <b>&lt;/script&gt;</b> পর্যন্ত পুরোটা পেস্ট হয়েছে কিনা দেখে নিন। সর্বোচ্চ ২০টা স্ক্রিপ্ট-অ্যাড রাখা যায় — টগল OFF করলে রোটেশন থেকে সাময়িক বাদ, 🗑️ দিলে চিরতরে মুছে যাবে। বদলানো মাত্রই সব ইউজারের অ্যাপে খারিজ/চালু হয়ে যায় (কোনো রিস্টার্ট লাগে না)।</div>
+                    </div>
+                </div>
+            </section>
+
             <!-- ═══════════════ 🎬 MOVIES ═══════════════ -->
             <section id="sec-movies" class="sec">
                 <h2 class="sec-title"><i class="fa-solid fa-film"></i> আপলোড করা মুভি</h2>
@@ -2311,6 +2379,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 if (name === 'overview') { fetchStats(); fetchFunnel(); }
                 if (name === 'ads') fetchConfig();
                 if (name === 'gate') { fetchConfig(); loadSeriesPerPage(); }  // 🎬 সিরিজ পেজিনেশন সেটিং-ও লোড
+                if (name === 'scriptads') fetchScriptAds();  // 📺 স্ক্রিপ্ট-অ্যাড লিস্ট লোড
             }
 
             /* ═══ 📊 STATS + FUNNEL ═══ */
@@ -2424,6 +2493,39 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
 
             /* ═══ 🎬 MOVIES ═══ */
             let allMovies = [];
+            /* ═══ 📺 স্ক্রিপ্ট অ্যাড ম্যানেজার (মিনি-অ্যাপ অ্যাড নেটওয়ার্ক — Monetag/TAds ইত্যাদি) ═══ */
+            let scriptAds = [];
+            async function fetchScriptAds() { try { const res = await fetch('/api/admin/script-ads'); const d = await res.json(); if (d.ok) { scriptAds = d.ads || []; renderScriptAds(); } } catch(e) {} }
+            function esc(s) { return String(s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+            function renderScriptAds() {
+                const box = document.getElementById('scriptAdsList'); if (!box) return;
+                if (!scriptAds.length) { box.innerHTML = '<div class="sub">এখনো কোনো স্ক্রিপ্ট-অ্যাড নেই — নিচের ফর্ম থেকে যোগ করুন।</div>'; return; }
+                box.innerHTML = scriptAds.map((a, i) => `
+                    <div style="display:flex; align-items:center; gap:10px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:#0e1729; flex-wrap:wrap;">
+                        <b style="color:#fff; font-size:13px; min-width:90px;">${esc(a.name)}</b>
+                        <code style="flex:1; min-width:200px; font-size:11px; color:#94a3b8; word-break:break-all;">${esc(a.code)}</code>
+                        <span style="display:flex; align-items:center; gap:6px; font-size:12px; color:${a.on !== false ? '#00E5A0' : '#64748b'}; font-weight:800;">${a.on !== false ? 'চালু' : 'বন্ধ'}
+                            <label class="switch"><input type="checkbox" ${a.on !== false ? 'checked' : ''} onchange="toggleScriptAd(${i}, this.checked)"><span class="slider"></span></label>
+                        </span>
+                        <button class="btn" style="padding:6px 10px; background:#7f1d1d;" onclick="delScriptAd(${i})"><i class="fa-solid fa-trash"></i></button>
+                    </div>`).join('');
+            }
+            async function saveScriptAds() {
+                try { const res = await fetch('/api/admin/script-ads', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ads: scriptAds}) }); const d = await res.json();
+                    if (d.ok) { scriptAds = d.ads; renderScriptAds(); showToast('📺 স্ক্রিপ্ট-অ্যাড সেভ হয়েছে', true); } else showToast('সেভ হয়নি: ' + (d.msg || 'ত্রুটি'), false);
+                } catch(e) { showToast('নেটওয়ার্ক ত্রুটি', false); }
+            }
+            function addScriptAd() {
+                const n = document.getElementById('scriptAdName'); const c = document.getElementById('scriptAdCode');
+                const code = (c.value || '').trim();
+                if (!code) { showToast('আগে স্ক্রিপ্ট কোড পেস্ট করুন', false); return; }
+                if (scriptAds.length >= 20) { showToast('সর্বোচ্চ ২০টা স্ক্রিপ্ট-অ্যাড রাখা যায়', false); return; }
+                scriptAds.push({ name: (n.value || '').trim() || ('অ্যাড ' + (scriptAds.length + 1)), code: code, on: true });
+                n.value = ''; c.value = ''; saveScriptAds();
+            }
+            function toggleScriptAd(i, on) { if (scriptAds[i]) { scriptAds[i].on = on; saveScriptAds(); } }
+            function delScriptAd(i) { if (!confirm('"' + (scriptAds[i] ? scriptAds[i].name : '') + '" পুরোপুরি মুছে ফেলবেন?')) return; scriptAds.splice(i, 1); saveScriptAds(); }
+
             async function fetchMovies() { try { const res = await fetch('/api/admin/movies'); allMovies = await res.json();
                 document.getElementById('movieTotal').innerText = allMovies.length; renderMovies(allMovies); } catch(e) {} }
             function renderMovies(list) {
@@ -2469,7 +2571,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     else showToast('❌ ' + (r.detail || 'এরর'), false); } catch(e) { showToast('❌ এরর', false); } }
 
             /* ═══ BOOT ═══ */
-            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage();  // 🎬 সিরিজ পেজিনেশন সেটিং-ও বুটে লোড
+            fetchStats(); fetchFunnel(); fetchConfig(); fetchMovies(); loadSeriesPerPage(); fetchScriptAds();  // 📺 স্ক্রিপ্ট-অ্যাড লিস্টও বুটে লোড
             setInterval(fetchStats, 60000); setInterval(fetchFunnel, 120000);
         </script>
     </body></html>'''
@@ -2866,6 +2968,21 @@ async def web_ui(request: Request):
             .corner-fab.fab-18 { background: linear-gradient(45deg, #ef4444, #b91c1c); }
             .corner-fab.fab-main { background: linear-gradient(45deg, #24A1DE, #1b7ba8); }
             body.oled-mode .corner-fab { border-color: rgba(255,255,255,.16); }
+            /* 🎯 রিয়েল আইকন (ইমোজির বদলে): 18+ ব্যাজ-লেখা + টেলিগ্রামের অফিসিয়াল ব্র্যান্ড আইকন */
+            .corner-fab .fab-18-txt { font-size: 11.5px; font-weight: 900; color: #fff; letter-spacing: -.2px; line-height: 1; text-shadow: 0 1px 2px rgba(0,0,0,.4); }
+            .corner-fab.fab-main i { font-size: 19px; color: #fff; }
+            /* ═══ 📺 স্ক্রিপ্ট-অ্যাড লেয়ার (মিনি-অ্যাপ অ্যাড নেটওয়ার্ক — Monetag/TAds) ═══
+               ডাইরেক্ট-লিংক অ্যাড থেকে ফিরে এলে ফুলস্ক্রিন লেয়ারে র‍্যান্ডম রোটেশনে স্ক্রিপ্ট-অ্যাড চলে;
+               উপরের ডান কোণার ✕ (ক্রস) চাপলেই পরের ধাপ বা ফাইল ডেলিভারি। */
+            .scriptad-overlay { position: fixed; inset: 0; z-index: 4000; background: rgba(2,6,18,.97); display: none; flex-direction: column; }
+            .scriptad-overlay.show { display: flex; }
+            .scriptad-top { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: #0b0f1f; border-bottom: 1px solid #1e293b; }
+            .scriptad-title { font-size: 13px; font-weight: 900; color: #fbbf24; }
+            .scriptad-close { width: 36px; height: 36px; border-radius: 50%; border: 1.5px solid rgba(255,255,255,.3); background: #1e293b; color: #fff; font-size: 16px; font-weight: 900; cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; }
+            .scriptad-close:active { transform: scale(.9); }
+            .scriptad-body { flex: 1; overflow: hidden; position: relative; }
+            .scriptad-slot { position: absolute; inset: 0; overflow: auto; -webkit-overflow-scrolling: touch; }
+            .scriptad-hint { text-align: center; font-size: 11px; color: #64748b; padding: 8px 10px; background: #0b0f1f; border-top: 1px solid #1e293b; }
             /* ═══ Gopon Ghor-স্টাইল নতুন ফিচারের CSS (চিপ-রো, 👉 হাত, আনলক টাইমার, সাজেশন, অ্যাড-চেইন) ═══ */
             .act-chips-row { display: flex; align-items: center; gap: 8px; margin: 4px 0 18px; position: relative; flex-wrap: wrap; }
             .act-chip { flex: 1; min-width: 90px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 11px 10px; border-radius: 12px; font-size: 13.5px; font-weight: 800; border: 1px solid #334155; background: #0f172a; color: #cbd5e1; cursor: pointer; }
@@ -3253,8 +3370,19 @@ async def web_ui(request: Request):
 
         <!-- 🎯 কর্নারের ছোট চ্যানেল বাটন (আগের সিস্টেম): দুটো ছোট স্থির বাটন — 🔴 18+ চ্যানেল + 🚀 মেইন চ্যানেল -->
         <div class="corner-fabs">
-            <a class="corner-fab fab-18" href="https://t.me/+W5V9-mn08jMyYTE1" target="_blank" aria-label="18+ চ্যানেল">🔴</a>
-            <a class="corner-fab fab-main" href="https://t.me/addlist/MwbWNafSFK4yZjhl" target="_blank" aria-label="মেইন চ্যানেল">🚀</a>
+            <a class="corner-fab fab-18" href="https://t.me/+W5V9-mn08jMyYTE1" target="_blank" aria-label="18+ চ্যানেল"><span class="fab-18-txt">18+</span></a>
+            <a class="corner-fab fab-main" href="https://t.me/addlist/MwbWNafSFK4yZjhl" target="_blank" aria-label="মেইন চ্যানেল"><i class="fa-brands fa-telegram"></i></a>
+        </div>
+
+        <!-- 📺 স্ক্রিপ্ট-অ্যাড লেয়ার: ডাইরেক্ট-লিংক অ্যাড থেকে ফিরে এলে র‍্যান্ডম রোটেশনে (Monetag/TAds — প্যানেলের লিস্ট)
+             মিনি-অ্যাপের ভিতরে ফুলস্ক্রিন অ্যাড চলবে; ইউজার ✕ (ক্রস) চেপে বন্ধ করলেই পরের ধাপ বা ফাইল ডেলিভারি -->
+        <div class="scriptad-overlay" id="scriptAdOverlay">
+            <div class="scriptad-top">
+                <div class="scriptad-title" id="scriptAdTitle">📺 স্পনসর অ্যাড চলছে…</div>
+                <button class="scriptad-close" id="scriptAdClose" aria-label="অ্যাড বন্ধ করুন">✕</button>
+            </div>
+            <div class="scriptad-body"><div class="scriptad-slot" id="scriptAdSlot"></div></div>
+            <div class="scriptad-hint">স্পনসরের অ্যাড দেখে উপরের ✕ বাটন চাপলেই আপনার কাজ এগিয়ে যাবে</div>
         </div>
 
         <div class="bottom-nav">
@@ -4459,6 +4587,74 @@ async def web_ui(request: Request):
                 }
             }
 
+            /* ═══ 📺 স্ক্রিপ্ট-অ্যাড লেয়ার (মিনি-অ্যাপ অ্যাড নেটওয়ার্ক — Monetag/TAds ইত্যাদি) ═══
+               • ডাইরেক্ট-লিংক অ্যাড থেকে অ্যাপে ফিরে এলে প্রতিবার চলবে — প্যানেলের লিস্টের চালু স্ক্রিপ্টগুলোর
+                 মধ্যে থেকে র‍্যান্ডম রোটেশনে একটা (পরপর দুইবার একই নেটওয়ার্ক আসে না — একবার Monetag,
+                 পরের বার TAds এভাবে ঘুরে; শেষবার কোনটা দেখানো হয়েছিল সেটা sessionStorage-এ মনে থাকে)।
+               • ইউজার ✕ (ক্রস) চেপে বন্ধ করলেই পরের ধাপ (যদি অ্যাড রাউন্ড বাকি থাকে) বা ফাইল ডেলিভারি।
+               • <script> ট্যাগ innerHTML-এ চলে না — তাই DOMParser দিয়ে নতুন <script> এলিমেন্ট বানিয়ে
+                 বসানো হয়; data-sdk অ্যাট্রিবিউট থাকলে ওই নামের গ্লোবাল শো-ফাংশনও ডাকা হয়
+                 (Monetag-এর interstitial ঠিক এভাবেই ট্রিগার হয় — show_12538104())। */
+            const SCRIPT_ADS = __SCRIPT_ADS_JSON__;
+            let scriptAdBusy = false;
+            let scriptAdLastIdx = -1;
+            try { scriptAdLastIdx = parseInt(sessionStorage.getItem('vbScriptAdLast') || '-1', 10); if (isNaN(scriptAdLastIdx)) scriptAdLastIdx = -1; } catch(eSA0) {}
+            function pickScriptAd() {
+                const pool = (SCRIPT_ADS || []).filter(a => a && a.on !== false && a.code);
+                if (!pool.length) return null;
+                if (pool.length === 1) { scriptAdLastIdx = 0; try { sessionStorage.setItem('vbScriptAdLast', '0'); } catch(eSA1) {} return pool[0]; }
+                // 🎲 র‍্যান্ডম রোটেশন: শেষবার যেটা দেখানো হয়েছিল সেটা বাদ — বাকিদের মধ্যে থেকে র‍্যান্ডম
+                let cands = pool.map((a, i) => ({a: a, i: i})).filter(x => x.i !== scriptAdLastIdx);
+                if (!cands.length) cands = pool.map((a, i) => ({a: a, i: i}));
+                const pick = cands[Math.floor(Math.random() * cands.length)];
+                scriptAdLastIdx = pick.i;
+                try { sessionStorage.setItem('vbScriptAdLast', String(pick.i)); } catch(eSA2) {}
+                return pick.a;
+            }
+            function mountScriptAdCode(code, box) {
+                box.innerHTML = '';
+                try {
+                    const doc = new DOMParser().parseFromString(String(code), 'text/html');
+                    let sdkName = '';
+                    Array.from(doc.body.childNodes).forEach(function(node) {
+                        if (node.nodeType === 1 && node.tagName === 'SCRIPT') {
+                            const s = document.createElement('script');
+                            Array.from(node.attributes).forEach(a => s.setAttribute(a.name, a.value));
+                            s.text = node.text;
+                            box.appendChild(s);
+                            const ds = node.getAttribute('data-sdk');
+                            if (ds) sdkName = ds;
+                        } else {
+                            box.appendChild(document.importNode(node, true));
+                        }
+                    });
+                    // 🎬 Monetag-স্টাইল SDK (show_<id>()): স্ক্রিপ্ট লোড হওয়ার পর interstitial ট্রিগার
+                    if (sdkName) setTimeout(function() { try { if (typeof window[sdkName] === 'function') window[sdkName](); } catch(eSA3) {} }, 800);
+                } catch(eSA4) { box.innerHTML = ''; }
+            }
+            function runScriptAdLayer(onDone) {
+                // স্ক্রিপ্ট-অ্যাড নেই/সব বন্ধ থাকলে লেয়ার না দেখিয়ে সরাসরি পরের ধাপ — ইউজার কোথাও আটকাবে না
+                const ad = pickScriptAd();
+                if (!ad || scriptAdBusy) { try { onDone(); } catch(eSA5) {} return; }
+                const ov = document.getElementById('scriptAdOverlay');
+                const slot = document.getElementById('scriptAdSlot');
+                const clsBtn = document.getElementById('scriptAdClose');
+                const ttl = document.getElementById('scriptAdTitle');
+                if (!ov || !slot || !clsBtn) { try { onDone(); } catch(eSA6) {} return; }
+                scriptAdBusy = true;
+                if (ttl) ttl.innerText = '📺 স্পনসর অ্যাড — ' + (ad.name || 'স্পনসর');
+                mountScriptAdCode(ad.code, slot);
+                ov.classList.add('show');
+                function closeScriptAd() {
+                    ov.classList.remove('show');
+                    slot.innerHTML = '';  // অ্যাড বন্ধ — স্লট খালি, চলমান অ্যাড-স্ক্রিপ্ট থেমে যায়
+                    clsBtn.removeEventListener('click', closeScriptAd);
+                    scriptAdBusy = false;
+                    try { onDone(); } catch(eSA7) {}
+                }
+                clsBtn.addEventListener('click', closeScriptAd);
+            }
+
             // 📡 মালিকের নতুন অটো-সেন্ড ফ্লো (Movie Box-এর সেম সিস্টেম): ১০ সেকেন্ড শেষ হয়ে অ্যাপে ফিরতেই — কোনো বাটন চাপা লাগবে না।
             // সাথে সাথে "Sending File..." দেখিয়ে সার্ভার-ভেরিফাই → সব রাউন্ড শেষ হলে ফাইল ডেলিভারি;
             // আরও রাউন্ড বাকি থাকলে পরের অ্যাড খুলতে বলা হবে। 📳 ফিরতেই একবার শক্ত ভাইব্রেশন (এই বটের নিজের ফিচার)।
@@ -4476,23 +4672,28 @@ async def web_ui(request: Request):
                     if (v.ok && v.done) {
                         currentGateId = null; gateOpening = false;
                         adRound++;
-                        if (adRound >= adSettings.ad_count) {
-                            finishAdRounds();  // → sendFileRequest: ফাইল ডেলিভারি + অটো-রিডাইরেক্ট + ক্লোজ
-                        } else {
-                            /* 🔙 আগের ফ্লো (ধাপে ধাপে — মালিকের নির্দেশ, সেম টু সেম): ধাপ ১ শেষ →
-                               "বিজ্ঞাপন খুলুন" বাটন আবার ফিরে আসবে, উপরে "বিজ্ঞাপন স্টেপ: 2 / 2" দেখাবে →
-                               ইউজার চেপে পরের অ্যাড দেখবে → সব ধাপ শেষ হলেই ফাইল সেন্ডিং হয়ে যাবে।
-                               (অটো-চেইন বাদ — আগের মতো ম্যানুয়াল ধাপ।) */
-                            hideSending();
-                            adStartTime = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false;
-                            adAutoTriggered = false; adBuzzDone = false;
-                            if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
-                            updateAdProgress();  // 📺 "বিজ্ঞাপন স্টেপ: 2 / 2"
-                            let ab = document.getElementById('adClickBtn');
-                            ab.innerText = 'বিজ্ঞাপন খুলুন (' + (adRound + 1) + '/' + adSettings.ad_count + ')';
-                            ab.style.display = 'block';
-                            document.getElementById('adModal').style.display = 'flex';
-                        }
+                        /* 📺 নতুন স্ক্রিপ্ট-অ্যাড লেয়ার (মালিকের নির্দেশ): ডাইরেক্ট-লিংক অ্যাড থেকে অ্যাপে ফিরে
+                           এলেই মিনি-অ্যাপ অ্যাড নেটওয়ার্ক (Monetag/TAds — প্যানেলের লিস্ট থেকে র‍্যান্ডম রোটেশন)
+                           চলবে; ইউজার ✕ চেপে বন্ধ করলেই পরের ধাপ (যদি থাকে) অথবা ফাইল ডেলিভারি। */
+                        runScriptAdLayer(function() {
+                            if (adRound >= adSettings.ad_count) {
+                                finishAdRounds();  // → sendFileRequest: ফাইল ডেলিভারি + অটো-রিডাইরেক্ট + ক্লোজ
+                            } else {
+                                /* 🔙 আগের ফ্লো (ধাপে ধাপে — মালিকের নির্দেশ, সেম টু সেম): ধাপ ১ শেষ →
+                                   "বিজ্ঞাপন খুলুন" বাটন আবার ফিরে আসবে, উপরে "বিজ্ঞাপন স্টেপ: 2 / 2" দেখাবে →
+                                   ইউজার চেপে পরের অ্যাড দেখবে → সব ধাপ শেষ হলেই ফাইল সেন্ডিং হয়ে যাবে।
+                                   (অটো-চেইন বাদ — আগের মতো ম্যানুয়াল ধাপ।) */
+                                hideSending();
+                                adStartTime = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false;
+                                adAutoTriggered = false; adBuzzDone = false;
+                                if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
+                                updateAdProgress();  // 📺 "বিজ্ঞাপন স্টেপ: 2 / 2"
+                                let ab = document.getElementById('adClickBtn');
+                                ab.innerText = 'বিজ্ঞাপন খুলুন (' + (adRound + 1) + '/' + adSettings.ad_count + ')';
+                                ab.style.display = 'block';
+                                document.getElementById('adModal').style.display = 'flex';
+                            }
+                        });
                     } else {
                         hideSending();
                         let remaining = (v && typeof v.remain === 'number') ? v.remain : 0;
@@ -4697,6 +4898,10 @@ async def web_ui(request: Request):
     # </script> ট্যাগ বাইরের <script> ব্লক তাড়াতাড়ি বন্ধ করে দিত।
     lazy_banners = {"bannerDetail": banner_detail, "bannerDetailBottom": banner_detail_bottom, "bannerSuccess": banner_success, "bannerProfile": banner_profile}
     html_code = html_code.replace("__LAZY_BANNERS_JSON__", json.dumps(lazy_banners).replace('</', '<\\/'))
+    # 📺 স্ক্রিপ্ট-অ্যাড লেয়ার (মিনি-অ্যাপ অ্যাড নেটওয়ার্ক): শুধু চালুগুলোই পেজে যায়; '</' এস্কেপ না করলে
+    # স্ক্রিপ্টের ভিতরের </script> ট্যাগ বাইরের <script> ব্লক তাড়াতাড়ি বন্ধ করে দিত — ব্যানারের সেম কায়দা
+    _script_ads = [a for a in await script_ads_get() if a.get("on", True)]
+    html_code = html_code.replace("__SCRIPT_ADS_JSON__", json.dumps(_script_ads).replace('</', '<\\/'))
     html_code = html_code.replace("__BOT_USER__", BOT_USER)
     # 💰 ব্যান্ডউইথ-সেভ (ETag): কনটেন্ট-হ্যাশ আঙুল-ছাপ। ১০ মিনিট পরে অ্যাপ খুললেও ব্রাউজার শুধু
     # রিভ্যালিডেট করে — বদলানো না হলে ফাঁকা ৩০৪ (~০.৩KB; আগে পুরো ৬৭KB পেজ আসত)।
