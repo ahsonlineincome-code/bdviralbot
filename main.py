@@ -377,7 +377,7 @@ DEFAULT_SCRIPT_ADS = [
     {"name": "Monetag", "on": True,
      "code": "<script src='//libtl.com/sdk.js' data-zone='12538104' data-sdk='show_12538104'></script>"},
     {"name": "TAds", "on": True,
-     "code": "<script src=\"https://w.tads.me/widget.js\" data-app=\"app_FIqGUjGnTbpoBIEi\"></script>"},
+     "code": "<script src=\"https://w.tads.me/widget.js\" data-app=\"app_FIqGUjGnTbpoBIEi\" data-widget=\"14017\"></script>"},
 ]
 
 async def script_ads_get() -> list:
@@ -389,6 +389,14 @@ async def script_ads_get() -> list:
                 if isinstance(a, dict) and str(a.get("code") or "").strip():
                     out.append({"name": str(a.get("name") or "অ্যাড")[:40], "code": str(a.get("code"))[:4000], "on": bool(a.get("on", True))})
             if out:
+                # 🧬 মাইগ্রেশন: পুরনো TAds কোডে রিওয়ার্ডেড উইজেট-ID (data-widget) ছিল না — সেই কোডে অ্যাড
+                # ট্রিগার হতো না (শুধু analytics চলত)। নতুন কোডে data-widget="14017" (BD Viral Box Rewarded)
+                # আছে — রানার এখন tads.ads.init({placement}) → showAd() চালায়। টগল (on) অপরিবর্তিত থাকে।
+                _tads_new = next((d["code"] for d in DEFAULT_SCRIPT_ADS if d["name"] == "TAds"), "")
+                for a in out:
+                    _c = str(a.get("code") or "")
+                    if _tads_new and "w.tads.me/widget.js" in _c and "data-widget" not in _c:
+                        a["code"] = _tads_new
                 return out
     except Exception:
         pass
@@ -2289,7 +2297,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                             <input id="scriptAdCode" placeholder="&lt;script src='…'&gt;&lt;/script&gt; — পুরো ট্যাগ পেস্ট করুন" style="flex:1; min-width:230px; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:#0e1729; color:#fff; font-weight:600; font-size:12px;">
                             <button class="btn btn-grad" onclick="addScriptAd()"><i class="fa-solid fa-plus"></i> যোগ করুন</button>
                         </div>
-                        <div class="sub" style="margin-top:8px;">⚠️ স্ক্রিপ্ট কোডে <b>&lt;/script&gt;</b> পর্যন্ত পুরোটা পেস্ট হয়েছে কিনা দেখে নিন। সর্বোচ্চ ২০টা রাখা যায় — টগল OFF করলে রোটেশন থেকে সাময়িক বাদ, 🗑️ দিলে চিরতরে মুছে যাবে। বদলানো মাত্রই সব ইউজারের অ্যাপে খারিজ/চালু হয়ে যায় (রিস্টার্ট লাগে না)। 💡 <b>কাজ কড়া করে দেখবে যে কোডটা?</b> — <b>data-sdk</b> অ্যাট্রিবিউট আছে এমন কোড (Monetag SDK-স্টাইল, যেমন show_12538104) ডাউনলোডের সময় অটো-ট্রিগার হয় আর ওদের নিজের অ্যাড-বন্ধ হওয়া ধরা পড়ে; <b>data-sdk ছাড়া</b> কোড (যেমন TADS-এর শুধু data-app উইজেট — ওটা আসলে শুধু analytics চালায়) নেটিভ লোড হয়, কিন্তু ওদের প্যানেলে widget বানিয়ে placement-ID কোড পেস্ট না করলে অ্যাড দেখাবে না।</div>
+                        <div class="sub" style="margin-top:8px;">⚠️ স্ক্রিপ্ট কোডে <b>&lt;/script&gt;</b> পর্যন্ত পুরোটা পেস্ট হয়েছে কিনা দেখে নিন। সর্বোচ্চ ২০টা রাখা যায় — টগল OFF করলে রোটেশন থেকে সাময়িক বাদ, 🗑️ দিলে চিরতরে মুছে যাবে। বদলানো মাত্রই সব ইউজারের অ্যাপে খারিজ/চালু হয়ে যায় (রিস্টার্ট লাগে না)। 💡 <b>কাজ কড়া করে দেখবে যে কোডটা?</b> — <b>data-sdk</b> অ্যাট্রিবিউট আছে এমন কোড (Monetag SDK-স্টাইল, যেমন show_12538104) ডাউনলোডের সময় অটো-ট্রিগার হয় আর ওদের নিজের অ্যাড-বন্ধ হওয়া ধরা পড়ে; <b>data-widget</b> অ্যাট্রিবিউট আছে এমন কোডও (TADS রিওয়ার্ডেড উইজেট, যেমন BD Viral Box = <b>14017</b>) অটো-ট্রিগার হয় — ওদের অফিসিয়াল API: <code>tads.ads.init({placement}) → showAd()</code>; দুটোই নেই এমন কোড শুধু নেটিভ লোড হয় (analytics) — অ্যাড-ফ্লোতে ঢোকে না। 🎛️ <b>টগল = ওই নেটওয়ার্কটা রোটেশনে চালু/বন্ধ</b> — Monetag ↔ TAds পালা করে ঘোরে; একটা বন্ধ করলে বাকিরা চলে, সব বন্ধ করলে আগের পুরনো ফ্লো (নেটওয়ার্ক-অ্যাড ছাড়া)।</div>
                     </div>
                 </div>
             </section>
@@ -4543,17 +4551,21 @@ async def web_ui(request: Request):
                  পেজ-লোডেই প্রি-লোড হয়ে অ্যাড সাথে সাথে আসে।
                • data-sdk থাকা স্ক্রিপ্টের শো-ফাংশন (যেমন show_12538104) প্রমিস দেয় — রিজলভ = অ্যাড বন্ধ
                  → তখনই পরের ধাপ; রিজেক্ট (ফিড খালি/টাইমআউট) হলেও ইউজার আটকাবে না — .then(দুই-দিকেই)।
-               • data-sdk ছাড়া স্ক্রিপ্ট (যেমন TADS-এর data-app উইজেট — ওটা নিজেই নিজের অ্যাড/analytics
-                 চালায়) — নেটিভ মাউন্টই যথেষ্ট; আমরা আলাদা কিছু ট্রিগার বা ব্লক করি না। */
+               • TADS-এর রিওয়ার্ডেড উইজেট (data-widget আট্রিবিউট, যেমন "14017" — BD Viral Box): মাউন্টই
+                 যথেষ্ট নয় — অ্যাড আনতে তাদের অফিসিয়াল API লাগে: tads.ads.init({placement}) → unit.showAd()
+                 (ওদের widget.js-এর সোর্স থেকে যাচাইকৃত; শো-ফাংশন মতোই প্রমিস-ভিত্তিক)। তাই এই এন্ট্রিও
+                 ট্রিগার-যোগ্য — Monetag ↔ TAds র‍্যান্ডম রোটেশনে দুটোই ঘুরবে; প্যানেলের টগল দিয়ে যেকোনো
+                 একটা বন্ধ করলে বাকিরা চলবে, সব বন্ধ করলে আগের পুরনো ফ্লো (নেটওয়ার্ক-অ্যাড ছাড়া)। */
             const SCRIPT_ADS = __SCRIPT_ADS_JSON__;
             let scriptAdBusy = false;
             let scriptAdLastIdx = -1;
             let NET_AD_SAFETY_MS = 45000;   // 🛟 প্রমিস কোনোভাবে ঝুলে থাকলে সর্বোচ্চ এই সময় পরেই পরের ধাপ — ইউজার কখনো আটকাবে না
-            const netAdSdkNames = {};       // idx → data-sdk শো-ফাংশনের নাম — মাউন্টের সময়ই জমা হয়
+            const netAdSdkNames = {};       // idx → data-sdk শো-ফাংশনের নাম ('tads' = data-widget রিওয়ার্ডেড) — মাউন্টের সময়ই জমা হয়
+            const netAdSdkArgs = {};        // idx → TADS data-widget-এর উইজেট-ID (যেমন 14017)
             try { scriptAdLastIdx = parseInt(sessionStorage.getItem('vbScriptAdLast') || '-1', 10); if (isNaN(scriptAdLastIdx)) scriptAdLastIdx = -1; } catch(eSA0) {}
             function netAdSdkCandidates() {
-                // ট্রিগার-যোগ্য অ্যাড = data-sdk (শো-ফাংশন) আছে এমন চালু স্ক্রিপ্টগুলো
-                return (SCRIPT_ADS || []).map((a, i) => ({a: a, i: i, sdk: netAdSdkNames[i] || ''}))
+                // ট্রিগার-যোগ্য অ্যাড = data-sdk (শো-ফাংশন) আছে এমন চালু স্ক্রিপ্ট + data-widget (TADS রিওয়ার্ডেড) আছে এমন চালু স্ক্রিপ্ট
+                return (SCRIPT_ADS || []).map((a, i) => ({a: a, i: i, sdk: netAdSdkNames[i] || '', arg: netAdSdkArgs[i] || ''}))
                        .filter(x => x.a && x.a.on !== false && x.a.code && x.sdk);
             }
             function mountNetAdScripts() {
@@ -4565,11 +4577,17 @@ async def web_ui(request: Request):
                     if (!a || a.on === false || !a.code) return;
                     try {
                         const doc = new DOMParser().parseFromString(String(a.code), 'text/html');
-                        Array.from(doc.body.childNodes).forEach(function(node) {
-                            if (node.nodeType === 1 && node.tagName === 'SCRIPT') {
-                                const ds = node.getAttribute('data-sdk');
-                                if (ds) netAdSdkNames[i] = ds;
-                            }
+                        /* ⚠️ আসল ব্রাউজারে DOMParser শুরুতেই পাওয়া <script> ট্যাগ <head>-এ বসায়
+                           (body.childNodes খালি থেকে যায়!) — তাই querySelectorAll('script') —
+                           head হোক বা body, সব স্ক্রিপ্ট-ট্যাগ ধরা পড়বে। */
+                        Array.from(doc.querySelectorAll('script')).forEach(function(node) {
+                            const ds = node.getAttribute('data-sdk');
+                            if (ds) netAdSdkNames[i] = ds;
+                            /* 🎬 TADS রিওয়ার্ডেড উইজেট: data-widget আট্রিবিউট (যেমন 14017 — BD Viral Box) —
+                               এই এন্ট্রিও এখন ট্রিগার-যোগ্য: runNetworkAdThen তাদের অফিসিয়াল API চালায়:
+                               tads.ads.init({placement}) → ইউনিট.showAd() — প্রমিস রিজলভ = অ্যাড বন্ধ। */
+                            const dw = node.getAttribute('data-widget');
+                            if (dw) { netAdSdkNames[i] = 'tads'; netAdSdkArgs[i] = String(dw); }
                         });
                     } catch(eSA1) {}
                 });
@@ -4598,15 +4616,36 @@ async def web_ui(request: Request):
                 let tries = 0;
                 const pollT = setInterval(function() {
                     tries++;
+                    /* 🎬 TADS রিওয়ার্ডেড শাখা (অফিসিয়াল API — ওদের widget.js থেকে যাচাইকৃত):
+                       tads.ads.init({placement: data-widget-ID}) → ইউনিট.showAd() — তাদের নিজের ফুলস্ক্রিন
+                       UI, প্রমিস রিজলভ = অ্যাড বন্ধ; রিজেক্ট (ফ্রিকোয়েন্সি-ক্যাপ/ফিড খালি) = অ্যাড ফেল — দুই-দিকেই এগোবে। */
+                    if (pick.sdk === 'tads') {
+                        let T = null;
+                        try { T = window.tads; } catch(eSA7) {}
+                        if (T && T.ads && typeof T.ads.init === 'function') {
+                            clearInterval(pollT);
+                            try {
+                                const pr = T.ads.init({placement: parseInt(pick.arg, 10) || undefined});  // 🎬 placement = data-widget (14017)
+                                if (pr && typeof pr.then === 'function') {
+                                    pr.then(function(u) {
+                                        try { const p2 = (u && typeof u.showAd === 'function') ? u.showAd() : null; if (p2 && p2.then) p2.then(finish, finish); else finish(); } catch(eSA8) { finish(); }
+                                    }, finish);
+                                } else finish();
+                            } catch(eSA9) { finish(); }
+                        } else if (tries > 15) {  // ~৬ সেকেন্ডেও widget.js লোড হয়নি (নেট ফেল) — ইউজারকে আটকাই না
+                            clearInterval(pollT); finish();
+                        }
+                        return;
+                    }
                     let f = null;
-                    try { f = window[pick.sdk]; } catch(eSA7) {}
+                    try { f = window[pick.sdk]; } catch(eSA10) {}
                     if (typeof f === 'function') {
                         clearInterval(pollT);
                         try {
                             const pr = f();  // 🎬 নেটওয়ার্কের নিজের ইন্টারস্টিশিয়াল — তাদের নিজের UI, তাদের নিজের ক্লোজ-বাটন
                             if (pr && typeof pr.then === 'function') pr.then(finish, finish);  // রিজলভ = অ্যাড বন্ধ; রিজেক্ট = অ্যাড ফেল — তবু এগোবে
                             else setTimeout(finish, 1500);  // প্রমিস না দিলে সামান্য বিরতি দিয়েই এগোনো
-                        } catch(eSA8) { finish(); }
+                        } catch(eSA11) { finish(); }
                     } else if (tries > 15) {  // ~৬ সেকেন্ডেও SDK লোড হয়নি (নেট ফেল) — ইউজারকে আটকাই না
                         clearInterval(pollT); finish();
                     }
