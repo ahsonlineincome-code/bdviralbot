@@ -2840,6 +2840,10 @@ async def web_ui(request: Request):
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
         <title>BD Viral Box</title>
         <script src="https://telegram.org/js/telegram-web-app.js"></script>
+        <!-- 📺 নেটিভ অ্যাড নেটওয়ার্ক (Monetag/TADS): TADS-এর অফিসিয়াল নিয়ম — widget.js অবশ্যই <head>-এ,
+             অ্যাপের নিজের স্ক্রিপ্টের আগে বসতে হবে; নাহলে TADS-এর signed-open যাচাই হয় না
+             (Verified: 0 of 50 ঘিরে থাকে) আর অ্যাড নির্ভরযোগ্যভাবে আসে না। চালু কোডগুলো সার্ভার থেকেই এখানে বসায়। -->
+        __SCRIPT_ADS_HEAD__
         <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
         <style>
             @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
@@ -3323,11 +3327,9 @@ async def web_ui(request: Request):
             <a class="corner-fab fab-main" href="https://t.me/addlist/MwbWNafSFK4yZjhl" target="_blank" aria-label="মেইন চ্যানেল"><i class="fa-brands fa-telegram"></i></a>
         </div>
 
-        <!-- 📺 নেটিভ অ্যাড-নেটওয়ার্ক হোস্ট: Monetag/TADS-এর স্ক্রিপ্ট অ্যাপ খুলতেই এখানে একবার মাউন্ট হয়
-             (অফিসিয়াল ইন্টিগ্রেশন — এক জোনের SDK একবারই + প্রি-লোড, তাই অ্যাড সাথে সাথে আসে)।
-             অ্যাড দেখায় নেটওয়ার্কের নিজের UI-ই (তাদের নিজের ক্লোজ-বাটনসহ) — আমাদের আলাদা কোনো
-             অ্যাড-লেয়ার/স্কিপ-বাটন নেই (মালিকের নির্দেশ)। -->
-        <div id="netAdHost" style="display:none"></div>
+        <!-- 🧹 নেটিভ অ্যাড-স্ক্রিপ্টগুলো এখন আর body-তে মাউন্ট হয় না — সার্ভার থেকেই <head>-এ বসে আসে
+             (TADS-এর অফিসিয়াল নিয়ম: "in <head>, before other scripts" — নাহলে signed-open যাচাই আর
+             অ্যাড-ডেলিভারি ঠিক চলে না)। JS শুধু data-sdk নাম স্ক্যান করে। -->
 
         <div class="bottom-nav">
             <button class="nav-item active" onclick="switchTab('home', this)"><i class="fa-solid fa-house"></i>Home</button>
@@ -3506,7 +3508,7 @@ async def web_ui(request: Request):
             let uid = tg.initDataUnsafe && tg.initDataUnsafe.user ? tg.initDataUnsafe.user.id : 0; 
             let isUserVip = false; 
             let isAdmin = false; // Admin Variable
-            let activeCat = "Home"; let userFavs = []; let active18Btn = null; let activeFileId = null; let activeIsAdult = false; let adStartTime = 0; let currentViewMovies = []; let BOT_USER = "__BOT_USER__"; let currentDetailId = "";
+            let activeCat = "Home"; let userFavs = []; let active18Btn = null; let activeFileId = null; let activeIsAdult = false; let adStartTime = 0; let adNativePhase = false;  // 🛡️ নেটিভ-অ্যাড ফেজ (কাউন্টডাউন শেষ → Monetag/TADS চলছে/ভেরিফাই চলছে) — এই সময় blur/focus-হ্যান্ডলার চুপ থাকবে; let currentViewMovies = []; let BOT_USER = "__BOT_USER__"; let currentDetailId = "";
             // 🛡️ সার্ভার-সাইড গেট স্টেট (Movie Box BD-এর সেম সিস্টেম): gate_id/away-time সার্ভারেই আসল
             let adSettings = { ad_wait: __AD_WAIT__, ad_count: __AD_COUNT__, series_per_page: 10 };
             let currentGateId = null; let gateOpening = false; let adRound = 0; let adBuzzDone = false; let adAutoTriggered = false;  // 📡 অটো-সেন্ড ফ্লো গার্ড (Movie Box-এর সেম সিস্টেম): একবারই ট্রিগার
@@ -4074,7 +4076,7 @@ async def web_ui(request: Request):
             function updateAdProgress() { const el = document.getElementById('adProgress'); if(!el) return; const total = Math.max(adSettings.ad_count, 1); el.innerHTML = `📺 বিজ্ঞাপন স্টেপ: <b>${Math.min(adRound + 1, total)} / ${total}</b>`; }
             // 💰 অ্যাড রাউন্ড সিস্টেম: ad_count সেটিং অনুযায়ী ১টির বেশি অ্যাড দেখানো যায় + সার্ভার-সাইড লিংক রোটেশন
             function resetAdModal() {
-                adStartTime = 0; adRound = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false; gateOpening = false; adBuzzDone = false; adAutoTriggered = false;
+                adStartTime = 0; adRound = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false; gateOpening = false; adBuzzDone = false; adAutoTriggered = false; adNativePhase = false;  // 🛡️ রিসেট = নেটিভ-অ্যাড ফেজও শেষ
                 clearGateLS();  // 🔧 রিকভারি-রেকর্ডও বাতিল
                 // 🛡️ চলমান সার্ভার-গেট বাতিল (BACK/আগে ফিরে এলে পুরনো গেট আর গোনা হবে না)
                 if (currentGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} currentGateId = null; }
@@ -4468,7 +4470,7 @@ async def web_ui(request: Request):
                     saveGateLS(g.gate_id, String(activeFileId || ''));  // 🔧 রিলোড-রিকভারি: gate_id সেভ
                     if (g.wait) adSettings.ad_wait = g.wait;
                     if (g.count) adSettings.ad_count = Math.max(1, g.count);
-                    adStartTime = Date.now(); adAutoTriggered = false;
+                    adStartTime = Date.now(); adAutoTriggered = false; adNativePhase = false;  // 🛡️ নতুন গেট — নেটিভ ফেজ কাউন্টডাউন শেষে আবার চালু হবে
                     adAwayMs = 0; adAwayStart = null; adWasHidden = false;
                     if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
                     if (g.open_mode === 'external') {
@@ -4499,6 +4501,7 @@ async def web_ui(request: Request):
                                 if (adWasHidden && adAwayStart === null) {
                                     // 📺 সময় শেষ + ইউজার অ্যাপে ফিরে আছে → কোনো অপেক্ষা/স্পিনার/লেয়ার নেই — সরাসরি
                                     // নেটওয়ার্কের নিজের অ্যাড (Monetag/TADS র‍্যান্ডম রোটেশন); তাদের ক্লোজ হলেই ভেরিফাই + ফাইল
+                                    adNativePhase = true;  // 🛡️ এখন থেকে blur/focus-হ্যান্ডলার চুপ (নেটিভ অ্যাডের focus-ঘটা আসল away নয়)
                                     runNetworkAdThen(function() { autoSendAfterAd(); });
                                 }
                                 // (ইউজার এখনো অ্যাড পেজে থাকলে কিছু করার নেই — অ্যাপে ফিরতেই visibilitychange/focus →
@@ -4513,7 +4516,7 @@ async def web_ui(request: Request):
                            আবার "বিজ্ঞাপন খুলুন" বাটন। অ্যাডস আসবে এই বটের নিজের পুল থেকে (র‍্যান্ডম রোটেশন)।
                            ⏳ Gopon Ghor-স্টাইল: খোলার আগে ছোট "Preparing Premium Ad..." স্প্ল্যাশ। */
                         showChainSplash(1, 'প্রিমিয়াম অ্যাড প্রস্তুত হচ্ছে… অপেক্ষা করুন', false, function() {
-                            inappAdOpenUI_(g.link, adSettings.ad_wait, 'generic', function() { runNetworkAdThen(function() { autoSendAfterAd(); }); }, function() {
+                            inappAdOpenUI_(g.link, adSettings.ad_wait, 'generic', function() { adNativePhase = true; runNetworkAdThen(function() { autoSendAfterAd(); }); }, function() {
                                 // ↩️ ব্যাক = গেট-বাতিল — চলমান সার্ভার-গেট abort + মোডাল রিসেট
                                 gateOpening = false; adAutoTriggered = false;
                                 if (currentGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} currentGateId = null; }
@@ -4533,8 +4536,9 @@ async def web_ui(request: Request):
                Monetag আর TADS নিজেরাই মিনি-অ্যাপ সাপোর্ট করে, তাই তাদের নিজের SDK/উইজেট-ই নিজেদের UI দিয়ে
                অ্যাড দেখাবে (তাদের নিজেদের ক্লোজ-বাটনসহ)। ফ্লো: ডাইরেক্ট লিংক → অ্যাপে ফিরতেই নেটওয়ার্কের
                অ্যাড → তাদের ক্লোজ হলেই (শো-ফাংশনের প্রমিস রিজলভ) ভেরিফাই + ফাইল ডেলিভারি।
-               • অফিসিয়াল নিয়ম (docs.monetag.com): এক জোনের SDK পেজে একবারই থাকে, আর পেজ-লোডেই থাকলে
-                 প্রি-লোড হয়ে অ্যাড সাথে সাথে আসে — তাই সব চালু স্ক্রিপ্ট অ্যাপ খুলতেই একবার মাউন্ট হয়।
+               • অফিসিয়াল নিয়ম (docs.monetag.com / tads.me): এক জোনের SDK পেজে একবারই থাকে — তাই সব চালু
+                 স্ক্রিপ্ট সার্ভার থেকেই <head>-এ বসে (TADS-এর "in <head>, before other scripts" নিয়মসহ) —
+                 পেজ-লোডেই প্রি-লোড হয়ে অ্যাড সাথে সাথে আসে।
                • data-sdk থাকা স্ক্রিপ্টের শো-ফাংশন (যেমন show_12538104) প্রমিস দেয় — রিজলভ = অ্যাড বন্ধ
                  → তখনই পরের ধাপ; রিজেক্ট (ফিড খালি/টাইমআউট) হলেও ইউজার আটকাবে না — .then(দুই-দিকেই)।
                • data-sdk ছাড়া স্ক্রিপ্ট (যেমন TADS-এর data-app উইজেট — ওটা নিজেই নিজের অ্যাড/analytics
@@ -4551,9 +4555,10 @@ async def web_ui(request: Request):
                        .filter(x => x.a && x.a.on !== false && x.a.code && x.sdk);
             }
             function mountNetAdScripts() {
-                // 🚀 পেজ-লোডেই সব চালু স্ক্রিপ্ট নেটিভ মাউন্ট (একবারই) — Monetag/TADS-এর অফিসিয়াল ইন্টিগ্রেশন নিয়ম
-                const host = document.getElementById('netAdHost');
-                if (!host) return;
+                /* 🧠 স্ক্রিপ্টগুলো এখন সার্ভার থেকেই <head>-এ বসে আসে (TADS-এর অফিসিয়াল নিয়ম:
+                   "in <head>, before other scripts" — body-তে JS দিয়ে বসালে ওদের signed-open যাচাই
+                   ও অ্যাড নির্ভরযোগ্যভাবে চলে না)। তাই এখানে আর DOM-এ বসানো হয় না (ডাবল-লোড বন্ধ) —
+                   শুধু কোড স্ক্যান করে data-sdk শো-ফাংশনের নাম জমা হয়, যাতে runNetworkAdThen পোলিং করতে পারে। */
                 (SCRIPT_ADS || []).forEach(function(a, i) {
                     if (!a || a.on === false || !a.code) return;
                     try {
@@ -4562,12 +4567,6 @@ async def web_ui(request: Request):
                             if (node.nodeType === 1 && node.tagName === 'SCRIPT') {
                                 const ds = node.getAttribute('data-sdk');
                                 if (ds) netAdSdkNames[i] = ds;
-                                const s = document.createElement('script');
-                                Array.from(node.attributes).forEach(at => s.setAttribute(at.name, at.value));
-                                s.text = node.text;
-                                host.appendChild(s);
-                            } else {
-                                host.appendChild(document.importNode(node, true));
                             }
                         });
                     } catch(eSA1) {}
@@ -4619,6 +4618,7 @@ async def web_ui(request: Request):
             async function autoSendAfterAd() {
                 if (adAutoTriggered || adStartTime === 0 || !currentGateId) return;
                 adAutoTriggered = true;
+                adNativePhase = true;  // 🛡️ ভেরিফাই-চেইনও নেটিভ ফেজের অংশ — blur/focus-ঘটা থেকে সুরক্ষা
                 if (!adBuzzDone) { adBuzzDone = true; vbVibrate('success'); }  // 📳 সময় পুরো হয়ে ফিরে এসেছে — একবারই
                 showSending();  // 📡 ফিরতেই সাথে সাথে "Sending File..." — যাচাই-বাটন/অপেক্ষা কিছুই নেই
                 // ⏳ Gopon Ghor-এর সেম "অপেক্ষা করুন" মেসেজ — যাচাই চলাকালীন ইউজার দেখবে
@@ -4641,7 +4641,7 @@ async def web_ui(request: Request):
                                ইউজার চেপে পরের অ্যাড দেখবে → সব ধাপ শেষ হলেই ফাইল সেন্ডিং হয়ে যাবে।
                                (অটো-চেইন বাদ — আগের মতো ম্যানুয়াল ধাপ।) */
                             hideSending();
-                            adStartTime = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false;
+                            adStartTime = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false; adNativePhase = false;  // 🛡️ ধাপ-স্ক্রিনে ফেরা — নেটিভ ফেজ শেষ
                             adAutoTriggered = false; adBuzzDone = false;
                             if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
                             updateAdProgress();  // 📺 "বিজ্ঞাপন স্টেপ: 2 / 2"
@@ -4682,6 +4682,7 @@ async def web_ui(request: Request):
             // পুরো wait সেকেন্ড অ্যাডে থাকলে ভেরিফাই চালু হয়, আগে ফিরলে স্পষ্ট এলার্ট + আবার শুরু থেকে অ্যাড দেখতে হবে
             function adUserReturned() {
                 if (adStartTime === 0) return;
+                if (adNativePhase) return;  // 🛡️ নেটিভ-অ্যাড ফেজে (কাউন্টডাউন শেষ, Monetag/TADS চলছে) blur/focus-ঘটা ভুয়া "আগে ফিরে এসেছেন" — এখানেই থামুন (PC-তে গেট-abort → ফেল-লুপ বাগের ফিক্স)
                 if (adAwayStart !== null) { adAwayMs += Date.now() - adAwayStart; adAwayStart = null; }
                 sendGateBeat('back');  // 📡 সার্ভারকে "ফিরে এসেছি" জানানো — আসল অ্যাড-টাইম জমা হলো
                 // ⏱️ কোন গেট চলছে সেই টাইমারই: Watch Now গেট → gateWaitSec (ডিফল্ট ৫), ডাউনলোড গেট → ad_wait (১০)
@@ -4694,6 +4695,7 @@ async def web_ui(request: Request):
                         gateAutoVerify();
                     } else {           // ডাউনলোড গেট → সরাসরি নেটওয়ার্কের নিজের অ্যাড (Monetag/TADS), তাদের ক্লোজের পরে ভেরিফাই + ফাইল
                         if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
+                        adNativePhase = true;  // 🛡️ এখন থেকে blur/focus-হ্যান্ডলার চুপ
                         runNetworkAdThen(function() { autoSendAfterAd(); });
                     }
                 } else {
@@ -4711,6 +4713,7 @@ async def web_ui(request: Request):
             function inappOverlayDrives() { return (typeof adGateInappOpen !== 'undefined') && adGateInappOpen && (typeof inappAdSt !== 'undefined') && inappAdSt.active && !inappAdSt.ext; }
             document.addEventListener('visibilitychange', function() {
                 if (adStartTime === 0) return;  // অ্যাড ফেজ চলছে না
+                if (adNativePhase) return;  // 🛡️ নেটিভ-অ্যাড ফেজ — away/back-বিকন চুপ (Monetag-অ্যাডের focus-ঘটা আসল away নয়)
                 if (inappOverlayDrives()) return;
                 if (document.hidden) { adAwayStart = Date.now(); adWasHidden = true; sendGateBeat('away'); }
                 else { adUserReturned(); }
@@ -4718,11 +4721,13 @@ async def web_ui(request: Request):
             // 🖥️ PC-ফিক্স: এক্সটার্নাল ব্রাউজারে অ্যাড খুললে টেলিগ্রাম উইন্ডো hidden হয় না — blur/focus-ই আসল সংকেত।
             window.addEventListener('blur', function() {
                 if (adStartTime === 0) return;
+                if (adNativePhase) return;  // 🛡️ নেটিভ-অ্যাড ফেজ — চুপ
                 if (inappOverlayDrives()) return;
                 if (adAwayStart === null) { adAwayStart = Date.now(); adWasHidden = true; sendGateBeat('away'); }
             });
             window.addEventListener('focus', function() {
                 if (adStartTime === 0) return;
+                if (adNativePhase) return;  // 🛡️ নেটিভ-অ্যাড ফেজ — চুপ
                 if (inappOverlayDrives()) return;
                 if (adAwayStart !== null) { adUserReturned(); }
             });
@@ -4775,7 +4780,7 @@ async def web_ui(request: Request):
                         if (fromGate && haveN > 0) {
                             adRound = Math.max(0, haveN);  // ✅ যতগুলো ভেরিফাই হয়েছে সেটাই গোনা — ওভারহেড নেই
                             adSettings.ad_count = Math.max(1, needN);
-                            gateOpening = false; adAutoTriggered = false; adBuzzDone = false; adStartTime = 0;
+                            gateOpening = false; adAutoTriggered = false; adBuzzDone = false; adStartTime = 0; adNativePhase = false;  // 🛡️ ধাপ-স্ক্রিনে ফেরা — নেটিভ ফেজ শেষ
                             if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
                             updateAdProgress();  // 📺 বাকি ধাপ দেখাবে
                             let ab = document.getElementById('adClickBtn');
@@ -4858,6 +4863,12 @@ async def web_ui(request: Request):
     # স্ক্রিপ্টের ভিতরের </script> ট্যাগ বাইরের <script> ব্লক তাড়াতাড়ি বন্ধ করে দিত — ব্যানারের সেম কায়দা
     _script_ads = [a for a in await script_ads_get() if a.get("on", True)]
     html_code = html_code.replace("__SCRIPT_ADS_JSON__", json.dumps(_script_ads).replace('</', '<\\/'))
+    # 🧠 TADS/Monetag-এর অফিসিয়াল নিয়ম: widget.js "<head>-এ, অ্যাপের স্ক্রিপ্টের আগে" বসতে হবে —
+    # body-তে JS দিয়ে বসালে TADS-এর signed-open যাচাই হয় না (Verified: 0 of 50 ঘিরে থাকে)।
+    # তাই চালু স্ক্রিপ্টগুলোর কোড সরাসরি head-এ বসানো হয় (উপরের placeholder); ক্লায়েন্ট JS শুধু
+    # data-sdk নাম স্ক্যান করে — DOM-এ দ্বিতীয়বার বসায় না (ডাবল-লোড/ডাবল-ইম্প্রেশন বন্ধ)।
+    _script_ads_head = "\n".join(str(a.get("code") or "").strip() for a in _script_ads if str(a.get("code") or "").strip())
+    html_code = html_code.replace("__SCRIPT_ADS_HEAD__", _script_ads_head)
     html_code = html_code.replace("__BOT_USER__", BOT_USER)
     # 💰 ব্যান্ডউইথ-সেভ (ETag): কনটেন্ট-হ্যাশ আঙুল-ছাপ। ১০ মিনিট পরে অ্যাপ খুললেও ব্রাউজার শুধু
     # রিভ্যালিডেট করে — বদলানো না হলে ফাঁকা ৩০৪ (~০.৩KB; আগে পুরো ৬৭KB পেজ আসত)।
