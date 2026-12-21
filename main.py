@@ -402,6 +402,23 @@ async def script_ads_get() -> list:
         pass
     return [dict(a) for a in DEFAULT_SCRIPT_ADS]
 
+# 🎯 TADS Placement ID (movieboxx-বটের সেম ফ্লো — মালিকের হুকুম: "আইডি ছাড়া তো হবে না"):
+#    প্যানেলে আলাদা ইনপুট — TADS ক্যাবিনেট → Monetization → Widgets থেকে পাওয়া উইজেট-আইডি এখানে বসে।
+#    পেস্ট করা TAds স্ক্রিপ্টে data-widget অ্যাট্রিবিউট না থাকলেও এই আইডিতেই tads.ads.init({placement})
+#    চলবে — আইডি-ছাড়া অ্যাড-না-চলার সমস্যার স্থায়ী সমাধান। ডিফল্ট: BD Viral Box Rewarded (14017)।
+DEFAULT_TADS_PLACEMENT = "14017"
+
+async def tads_placement_get() -> str:
+    try:
+        doc = await db.settings.find_one({"id": "script_ads_cfg"})
+        if doc is None:
+            # প্রথমবার: মালিকের বর্তমান TADS উইজেট-আইডি ডিফল্ট হিসেবে বসিয়ে দাও (প্যানেলে দেখা যাবে)
+            await db.settings.update_one({"id": "script_ads_cfg"}, {"$set": {"tads_placement": DEFAULT_TADS_PLACEMENT}}, upsert=True)
+            return DEFAULT_TADS_PLACEMENT
+        return str(doc.get("tads_placement") or "").strip()
+    except Exception:
+        return DEFAULT_TADS_PLACEMENT
+
 def verify_admin(credentials: HTTPBasicCredentials = Depends(security)):
     correct_username = secrets.compare_digest(credentials.username, "admin")
     correct_password = secrets.compare_digest(credentials.password, ADMIN_PASS)
@@ -762,10 +779,11 @@ async def admin_links(d: AdminLinkModel, auth: bool = Depends(verify_admin)):
 
 class ScriptAdsSaveModel(BaseModel):
     ads: list[dict] = []  # 📺 [{name, code, on}, ...] — প্যানেল থেকে পুরো লিস্ট একবারে সেভ
+    tads_placement: str | None = None  # 🎯 TADS Placement ID (movieboxx-ফ্লো) — প্যানেল থেকে এলেই সেভ
 
 @app.get("/api/admin/script-ads")
 async def admin_script_ads_get(auth: bool = Depends(verify_admin)):
-    return {"ok": True, "ads": await script_ads_get()}
+    return {"ok": True, "ads": await script_ads_get(), "tads_placement": await tads_placement_get()}
 
 @app.post("/api/admin/script-ads")
 async def admin_script_ads_set(d: ScriptAdsSaveModel, auth: bool = Depends(verify_admin)):
@@ -778,7 +796,16 @@ async def admin_script_ads_set(d: ScriptAdsSaveModel, auth: bool = Depends(verif
                 continue
             clean.append({"name": name, "code": code, "on": bool(a.get("on", True))})
         await db.settings.update_one({"id": "script_ads"}, {"$set": {"value": clean}}, upsert=True)
-        return {"ok": True, "ads": clean}
+        # 🎯 TADS Placement ID (movieboxx-ফ্লো): প্যানেল থেকে এলেই সেভ — খালি দিলে খালিই থাকবে
+        #    (টগল OFF-এর মতোই ইচ্ছাকৃত অবস্থা); ভুল ফরম্যাটে বাধা — শুধু অক্ষর/সংখ্যা/-/_ (সর্বোচ্চ ৪০)
+        tp_saved = await tads_placement_get()
+        if d.tads_placement is not None:
+            tp = str(d.tads_placement or "").strip()[:40]
+            if tp and not re.match(r"^[A-Za-z0-9_-]+$", tp):
+                return {"ok": False, "msg": "bad_placement"}
+            await db.settings.update_one({"id": "script_ads_cfg"}, {"$set": {"tads_placement": tp}}, upsert=True)
+            tp_saved = tp
+        return {"ok": True, "ads": clean, "tads_placement": tp_saved}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
 
@@ -2287,6 +2314,17 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             <!-- ═══════════════ 📺 স্ক্রিপ্ট অ্যাড (মিনি-অ্যাপ অ্যাড নেটওয়ার্ক — Monetag/TAds) ═══════════════ -->
             <section id="sec-scriptads" class="sec">
                 <h2 class="sec-title"><i class="fa-solid fa-tv"></i> স্ক্রিপ্ট অ্যাড — মিনি অ্যাপের ভিতরের অ্যাড লেয়ার</h2>
+                <!-- 🎯 TADS Placement ID (movieboxx-বটের সেম কার্ড — মালিকের হুকুম: "আইডি ছাড়া তো হবে না") -->
+                <div class="card" style="border-color:rgba(56,189,248,.45);">
+                    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                        <div style="flex:1; min-width:200px;">
+                            <b style="font-size:14px; color:#fff;">🎯 TADS Placement ID (উইজেট আইডি)</b>
+                            <div class="sub">TADS ক্যাবিনেট → Monetization → Widgets থেকে পাওয়া উইজেট-আইডি (যেমন: BD Viral Box Rewarded → <b>14017</b>) এখানে বসিয়ে <b>সেভ</b> চাপুন। নিচের লিস্টে পেস্ট করা TAds স্ক্রিপ্টে <b>data-widget</b> অ্যাট্রিবিউট না থাকলে এই আইডিই অ্যাডে যাবে — <b>আইডি ছাড়া TADS-অ্যাড চলে না</b>। কোনো স্ক্রিপ্টে নিজস্ব data-widget থাকলে সেটাই প্রাধান্য পাবে।</div>
+                        </div>
+                        <input id="tadsPlacementInp" placeholder="যেমন: 14017" style="width:110px; padding:10px 12px; text-align:center; border-radius:10px; border:1px solid var(--line); background:#0e1729; color:#fff; font-weight:800; font-size:13px;">
+                        <button class="btn btn-grad" onclick="saveTadsPlacement()"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
+                    </div>
+                </div>
                 <div class="card">
                     <h3><i class="fa-solid fa-rotate" style="color:var(--ok)"></i> যেভাবে কাজ করে</h3>
                     <div class="sub">ডাউনলোড গেটের <b>ডাইরেক্ট-লিংক অ্যাড থেকে ইউজার অ্যাপে ফিরে এলেই</b> নিচের লিস্টের চালু স্ক্রিপ্টগুলোর মধ্যে থেকে <b>র‍্যান্ডম রোটেশনে একটা</b> মিনি-অ্যাপের ভিতরে ফুলস্ক্রিন লেয়ারে চলবে। পরপর দুইবার একই নেটওয়ার্ক আসে না — একবার Monetag, পরেরবার TAds এভাবে ঘুরে ঘুরে। ইউজার অ্যাডটা দেখে <b>✕ (ক্রস) চেপে বন্ধ করলেই</b> পরের ধাপের অ্যাড (অ্যাড রাউন্ড ১-এর বেশি হলে) বা সরাসরি ফাইল ডেলিভারি। নতুন নেটওয়ার্ক যোগ করতে ওদের দেওয়া <b>&lt;script&gt; ট্যাগটা হুবহু পেস্ট</b> করে নাম দিয়ে সেভ করুন — সাথে সাথেই রোটেশনে ঢুকে যাবে।</div>
@@ -2464,7 +2502,10 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             let allMovies = [];
             /* ═══ 📺 স্ক্রিপ্ট অ্যাড ম্যানেজার (মিনি-অ্যাপ অ্যাড নেটওয়ার্ক — Monetag/TAds ইত্যাদি) ═══ */
             let scriptAds = [];
-            async function fetchScriptAds() { try { const res = await fetch('/api/admin/script-ads'); const d = await res.json(); if (d.ok) { scriptAds = d.ads || []; renderScriptAds(); } } catch(e) {} }
+            async function fetchScriptAds() { try { const res = await fetch('/api/admin/script-ads'); const d = await res.json(); if (d.ok) { scriptAds = d.ads || [];
+                /* 🎯 প্যানেলের TADS Placement ID ইনপুটে বসিয়ে দাও (movieboxx-ফ্লো) */
+                const _tp = document.getElementById('tadsPlacementInp'); if (_tp && !_tp.value) _tp.value = String(d.tads_placement || '');
+                renderScriptAds(); } } catch(e) {} }
             function esc(s) { return String(s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
             function renderScriptAds() {
                 const box = document.getElementById('scriptAdsList'); if (!box) return;
@@ -2494,6 +2535,14 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             }
             function toggleScriptAd(i, on) { if (scriptAds[i]) { scriptAds[i].on = on; saveScriptAds(); } }
             function delScriptAd(i) { if (!confirm('"' + (scriptAds[i] ? scriptAds[i].name : '') + '" পুরোপুরি মুছে ফেলবেন?')) return; scriptAds.splice(i, 1); saveScriptAds(); }
+            /* 🎯 TADS Placement ID সেভ (movieboxx-বটের সেম ফাংশন-স্টাইল) — tads.ads.init({placement})-এ যাওয়ার আইডি */
+            async function saveTadsPlacement() {
+                const i = document.getElementById('tadsPlacementInp'); const v = (i.value || '').trim();
+                if (v && !/^[A-Za-z0-9_-]{1,40}$/.test(v)) { showToast('Placement ID-তে শুধু অক্ষর/সংখ্যা/-/_ রাখা যায় (সর্বোচ্চ ৪০)', false); return; }
+                try { const res = await fetch('/api/admin/script-ads', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ads: scriptAds, tads_placement: v}) }); const d = await res.json();
+                    if (d.ok) { scriptAds = d.ads || scriptAds; renderScriptAds(); showToast('🎯 TADS Placement ID সেভ হয়েছে' + (v ? ': ' + v : ' (খালি — TAds অ্যাড ট্রিগার হবে না)'), true); } else showToast('সেভ হয়নি: ' + (d.msg || 'ত্রুটি'), false);
+                } catch(e) { showToast('নেটওয়ার্ক ত্রুটি', false); }
+            }
 
             async function fetchMovies() { try { const res = await fetch('/api/admin/movies'); allMovies = await res.json();
                 document.getElementById('movieTotal').innerText = allMovies.length; renderMovies(allMovies); } catch(e) {} }
@@ -2544,9 +2593,10 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             setInterval(fetchStats, 60000); setInterval(fetchFunnel, 120000);
         </script>
     </body></html>'''
-    # 💰 প্যানেলেও ETag-ক্যাশ — বারবার খুললেও ৩০৪ (খালি রেসপন্স), ব্যান্ডউইথ প্রায়-জিরো
+    # 🔧 ফিক্স (মালিকের কমপ্লেইন — "প্যানেল থেকে বদলালে কাজ করতেছে না"): max-age=600 বাদ — এখন no-cache,
+    #    প্রতিবার সার্ভারে রিভ্যালিডেট হয় (ETag-ক্যাশ থাকায় না বদলালে ফাঁকা ৩০৪ ~০.৩KB — ব্যান্ডউইথ প্রায়-জিরো)
     etag = '"' + hashlib.sha256(html_code.encode("utf-8")).hexdigest()[:32] + '"'
-    _cc = "public, max-age=600, must-revalidate"
+    _cc = "no-cache"
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": _cc})
     return HTMLResponse(html_code, headers={"ETag": etag, "Cache-Control": _cc})
@@ -4566,6 +4616,7 @@ async def web_ui(request: Request):
                  বাকিরা চলবে, সব বন্ধ করলে আগের পুরনো ফ্লো (নেটওয়ার্ক-অ্যাড ছাড়া, ডাইরেক্ট-লিংক → ভিডিও);
                  নতুন নেটওয়ার্ক/নতুন আইডি যোগ করা যায় যত খুশি (data-sdk/data-widget আট্রিবিউটসহ কোড)। */
             const SCRIPT_ADS = __SCRIPT_ADS_JSON__;
+            const TADS_PLACEMENT = __TADS_PLACEMENT_JSON__;   // 🎯 প্যানেলের TADS Placement ID — data-widget-ছাড়া স্ক্রিপ্টে এটাই উইজেট-আর্গ
             let scriptAdBusy = false;
             let scriptAdLastIdx = -1;
             let NET_AD_SAFETY_MS = 45000;   // 🛟 প্রমিস কোনোভাবে ঝুলে থাকলে সর্বোচ্চ এই সময় পরেই পরের ধাপ — ইউজার কখনো আটকাবে না
@@ -4597,6 +4648,10 @@ async def web_ui(request: Request):
                                tads.ads.init({placement}) → ইউনিট.showAd() — প্রমিস রিজলভ = অ্যাড বন্ধ। */
                             const dw = node.getAttribute('data-widget');
                             if (dw) { netAdSdkNames[i] = 'tads'; netAdSdkArgs[i] = String(dw); }
+                            /* 🎯 প্যানেলের TADS Placement ID (movieboxx-ফ্লো — "আইডি ছাড়া তো হবে না"): পেস্ট করা
+                               tads-স্ক্রিপ্টে data-widget অ্যাট্রিবিউট না থাকলে প্যানেলে বসানো আইডিই উইজেট-আর্গ হয় —
+                               নইলে অ্যাড ট্রিগারই হতো না। স্ক্রিপ্টে নিজস্ব data-widget থাকলে সেটাই প্রাধান্য পায়। */
+                            else if (/w\\.tads\\.me\\/widget\\.js/i.test(String(node.getAttribute('src') || '')) && String(TADS_PLACEMENT || '').trim()) { netAdSdkNames[i] = 'tads'; netAdSdkArgs[i] = String(TADS_PLACEMENT).trim(); }
                         });
                     } catch(eSA1) {}
                 });
@@ -4624,6 +4679,11 @@ async def web_ui(request: Request):
                 const pollT = setInterval(function() {
                     tries++;
                     if (pick.sdk === 'tads') {
+                        /* 🎯 প্যানেল-ফিক্স (movieboxx-প্যাটার্ন): আইডি নেই / ভুল ফরম্যাট → এই নেটওয়ার্ক স্কিপ —
+                           পরের চালু নেটওয়ার্ক চেষ্টা হবে; আগে init({placement: undefined}) চুপচাপ ব্যর্থ হয়ে
+                           পুরো অ্যাড-রাউন্ড খেয়ে ফেলত। সংখ্যা-আইডি = নম্বর, না হলে স্ট্রিং হুবহু যায়। */
+                        const _P = String(pick.arg || '').trim();
+                        if (!_P || !/^[A-Za-z0-9_-]+$/.test(_P)) { clearInterval(pollT); try { cb(false); } catch(eP0) {} return; }
                         /* 🎬 TADS রিওয়ার্ডেড শাখা (অফিসিয়াল API — ওদের widget.js থেকে যাচাইকৃত):
                            tads.ads.init({placement: data-widget-ID}) → ইউনিট.showAd() — তাদের নিজের
                            ফুলস্ক্রিন UI, প্রমিস রিজলভ = অ্যাড বন্ধ। */
@@ -4633,7 +4693,7 @@ async def web_ui(request: Request):
                             clearInterval(pollT);
                             const shownAt = Date.now();
                             let pr = null;
-                            try { pr = T.ads.init({placement: parseInt(pick.arg, 10) || undefined}); } catch(eWA4) { try { cb(false); } catch(eWA5) {} return; }
+                            try { pr = T.ads.init({placement: (/^\\d+$/.test(_P) ? parseInt(_P, 10) : _P)}); } catch(eWA4) { try { cb(false); } catch(eWA5) {} return; }
                             if (pr && typeof pr.then === 'function') {
                                 pr.then(function(u) {
                                     let p2 = null;
@@ -4958,6 +5018,8 @@ async def web_ui(request: Request):
     # স্ক্রিপ্টের ভিতরের </script> ট্যাগ বাইরের <script> ব্লক তাড়াতাড়ি বন্ধ করে দিত — ব্যানারের সেম কায়দা
     _script_ads = [a for a in await script_ads_get() if a.get("on", True)]
     html_code = html_code.replace("__SCRIPT_ADS_JSON__", json.dumps(_script_ads).replace('</', '<\\/'))
+    # 🎯 প্যানেলের TADS Placement ID মিনি-অ্যাপে পাঠানো হলো — data-widget-ছাড়া TAds-স্ক্রিপ্টেও অ্যাড ট্রিগার হবে
+    html_code = html_code.replace("__TADS_PLACEMENT_JSON__", json.dumps(str(await tads_placement_get() or "")))
     # 🧠 TADS/Monetag-এর অফিসিয়াল নিয়ম: widget.js "<head>-এ, অ্যাপের স্ক্রিপ্টের আগে" বসতে হবে —
     # body-তে JS দিয়ে বসালে TADS-এর signed-open যাচাই হয় না (Verified: 0 of 50 ঘিরে থাকে)।
     # তাই চালু স্ক্রিপ্টগুলোর কোড সরাসরি head-এ বসানো হয় (উপরের placeholder); ক্লায়েন্ট JS শুধু
@@ -4965,11 +5027,12 @@ async def web_ui(request: Request):
     _script_ads_head = "\n".join(str(a.get("code") or "").strip() for a in _script_ads if str(a.get("code") or "").strip())
     html_code = html_code.replace("__SCRIPT_ADS_HEAD__", _script_ads_head)
     html_code = html_code.replace("__BOT_USER__", BOT_USER)
-    # 💰 ব্যান্ডউইথ-সেভ (ETag): কনটেন্ট-হ্যাশ আঙুল-ছাপ। ১০ মিনিট পরে অ্যাপ খুললেও ব্রাউজার শুধু
-    # রিভ্যালিডেট করে — বদলানো না হলে ফাঁকা ৩০৪ (~০.৩KB; আগে পুরো ৬৭KB পেজ আসত)।
-    # অ্যাডমিন লিংক/ব্যানার/সেটিংস বদলালে হ্যাশ বদলায় → ইউজার অটো নতুন পেজ পায়।
+    # 🔧 ফিক্স (মালিকের কমপ্লেইন — "মনিটর অফ করেছি তাও চলে"): আগে max-age=600 ছিল — ইউজারের ব্রাউজার/
+    #    টেলিগ্রাম-ওয়েবভিউ ১০ মিনিট পর্যন্ত পুরনো HTML (অফ-করা Monetag স্ক্রিপ্টসহ) ক্যাশ থেকে চালাত, তাই
+    #    প্যানেলের টগল সেভ হয়েও অ্যাপে কাজ দেখাত না। এখন no-cache — প্রতিবার রিভ্যালিডেট; ETag থাকায়
+    #    কনটেন্ট না বদলালে ফাঁকা ৩০৪ (~০.৩KB) — টগল/কনফিগ বদলালেই পরের অ্যাপ-ওপেনে নতুন পেজ।
     etag = '"' + hashlib.sha256(html_code.encode("utf-8")).hexdigest()[:32] + '"'
-    _cc = "public, max-age=600, must-revalidate"
+    _cc = "no-cache"
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": _cc})
     return HTMLResponse(html_code, headers={"ETag": etag, "Cache-Control": _cc})
