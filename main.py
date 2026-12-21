@@ -778,7 +778,11 @@ async def admin_links(d: AdminLinkModel, auth: bool = Depends(verify_admin)):
         return {"ok": False, "msg": str(e)}
 
 class ScriptAdsSaveModel(BaseModel):
-    ads: list[dict] = []  # 📺 [{name, code, on}, ...] — প্যানেল থেকে পুরো লিস্ট একবারে সেভ
+    # 🛠 ক্রিটিক্যাল ফিক্স (মালিকের "একটাও অ্যাড চলতেছে না" বাগ): আগে ads: list = [] ডিফল্ট ছিল —
+    #    প্যানেলের Placement-সেভ বাটন ads-সহ POST করত, লিস্ট লোড না হয়ে থাকলে (scriptAds=[]) পুরো
+    #    অ্যাড-লিস্ট খালি হয়ে সেভ হয়ে যেত → সব রাউন্ডে net_pool_empty → কোনো অ্যাডই চলত না।
+    #    এখন ads না এলে (None) লিস্ট স্পর্শই হবে না — Placement-only সেভ নিরাপদ।
+    ads: list[dict] | None = None  # 📺 [{name, code, on}, ...] — প্যানেল থেকে পুরো লিস্ট একবারে সেভ; None = অবিকল
     tads_placement: str | None = None  # 🎯 TADS Placement ID (movieboxx-ফ্লো) — প্যানেল থেকে এলেই সেভ
 
 @app.get("/api/admin/script-ads")
@@ -788,15 +792,7 @@ async def admin_script_ads_get(auth: bool = Depends(verify_admin)):
 @app.post("/api/admin/script-ads")
 async def admin_script_ads_set(d: ScriptAdsSaveModel, auth: bool = Depends(verify_admin)):
     try:
-        clean = []
-        for a in (d.ads or [])[:20]:  # 📺 সর্বোচ্চ ২০টা — রোটেশন যেন অর্থবহ থাকে
-            name = str(a.get("name") or "").strip()[:40] or f"অ্যাড {len(clean) + 1}"
-            code = str(a.get("code") or "").strip()[:4000]
-            if not code:
-                continue
-            clean.append({"name": name, "code": code, "on": bool(a.get("on", True))})
-        await db.settings.update_one({"id": "script_ads"}, {"$set": {"value": clean}}, upsert=True)
-        # 🎯 TADS Placement ID (movieboxx-ফ্লো): প্যানেল থেকে এলেই সেভ — খালি দিলে খালিই থাকবে
+        # 🎯 TADS Placement ID (movieboxx-ফ্লো): আগে যাচাই → তারপর সেভ — খালি দিলে খালিই থাকবে
         #    (টগল OFF-এর মতোই ইচ্ছাকৃত অবস্থা); ভুল ফরম্যাটে বাধা — শুধু অক্ষর/সংখ্যা/-/_ (সর্বোচ্চ ৪০)
         tp_saved = await tads_placement_get()
         if d.tads_placement is not None:
@@ -805,6 +801,17 @@ async def admin_script_ads_set(d: ScriptAdsSaveModel, auth: bool = Depends(verif
                 return {"ok": False, "msg": "bad_placement"}
             await db.settings.update_one({"id": "script_ads_cfg"}, {"$set": {"tads_placement": tp}}, upsert=True)
             tp_saved = tp
+        if d.ads is None:
+            # 🛠 Placement-only সেভ — অ্যাড-লিস্ট অবিকল ফেরত (আগে এখানেই লিস্ট মুছে যেত)
+            return {"ok": True, "ads": await script_ads_get(), "tads_placement": tp_saved}
+        clean = []
+        for a in (d.ads or [])[:20]:  # 📺 সর্বোচ্চ ২০টা — রোটেশন যেন অর্থবহ থাকে
+            name = str(a.get("name") or "").strip()[:40] or f"অ্যাড {len(clean) + 1}"
+            code = str(a.get("code") or "").strip()[:4000]
+            if not code:
+                continue
+            clean.append({"name": name, "code": code, "on": bool(a.get("on", True))})
+        await db.settings.update_one({"id": "script_ads"}, {"$set": {"value": clean}}, upsert=True)
         return {"ok": True, "ads": clean, "tads_placement": tp_saved}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
@@ -2367,7 +2374,7 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                     <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
                         <div style="flex:1; min-width:200px;">
                             <b style="font-size:14px; color:#fff;">🎯 TADS Placement ID (উইজেট আইডি)</b>
-                            <div class="sub">TADS ক্যাবিনেট → Monetization → Widgets থেকে পাওয়া উইজেট-আইডি (যেমন: BD Viral Box Rewarded → <b>14017</b>) এখানে বসিয়ে <b>সেভ</b> চাপুন। নিচের লিস্টে পেস্ট করা TAds স্ক্রিপ্টে <b>data-widget</b> অ্যাট্রিবিউট না থাকলে এই আইডিই অ্যাডে যাবে — <b>আইডি ছাড়া TADS-অ্যাড চলে না</b>। কোনো স্ক্রিপ্টে নিজস্ব data-widget থাকলে সেটাই প্রাধান্য পাবে।</div>
+                            <div class="sub">TADS ক্যাবিনেট → Monetization → Widgets থেকে পাওয়া উইজেট-আইডি (যেমন: BD Viral Box Rewarded → <b>14017</b>) এখানে বসিয়ে <b>সেভ</b> চাপুন। <b>এই আইডিই স্বাধীন ট্রিগার</b> — নিচের লিস্টে কোনো স্ক্রিপ্ট না থাকলেও TAds অ্যাড চলবে এবং সবার আগে (প্রথম প্রায়োরিটিতে) চলবে (movieboxx-ফ্লো)। <b>আইডি ছাড়া TADS-অ্যাড চলে না</b>; সেভ চাপলে নিচের স্ক্রিপ্ট-লিস্ট অক্ষত থাকে (আগের ওয়াইপ-বাগ ফিক্সড)। কোনো পেস্ট-করা স্ক্রিপ্টে নিজস্ব data-widget থাকলে সেটা ফলব্যাক হিসেবে চলবে।</div>
                         </div>
                         <input id="tadsPlacementInp" placeholder="যেমন: 14017" style="width:110px; padding:10px 12px; text-align:center; border-radius:10px; border:1px solid var(--line); background:#0e1729; color:#fff; font-weight:800; font-size:13px;">
                         <button class="btn btn-grad" onclick="saveTadsPlacement()"><i class="fa-solid fa-floppy-disk"></i> সেভ</button>
@@ -2589,12 +2596,14 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
             }
             function toggleScriptAd(i, on) { if (scriptAds[i]) { scriptAds[i].on = on; saveScriptAds(); } }
             function delScriptAd(i) { if (!confirm('"' + (scriptAds[i] ? scriptAds[i].name : '') + '" পুরোপুরি মুছে ফেলবেন?')) return; scriptAds.splice(i, 1); saveScriptAds(); }
-            /* 🎯 TADS Placement ID সেভ (movieboxx-বটের সেম ফাংশন-স্টাইল) — tads.ads.init({placement})-এ যাওয়ার আইডি */
+            /* 🎯 TADS Placement ID সেভ (movieboxx-বটের সেম ফাংশন-স্টাইল) — tads.ads.init({placement})-এ যাওয়ার আইডি
+               🛠 ফিক্স: আগে পুরো scriptAds-লিস্টসহ POST যেত — লিস্ট লোড না হয়ে থাকলে খালি [] সেভ হয়ে
+               পুরো অ্যাড-লিস্ট মুছে যেত ("একটাও অ্যাড চলতেছে না" বাগের মূল কারণ)। এখন শুধু placement যায়। */
             async function saveTadsPlacement() {
                 const i = document.getElementById('tadsPlacementInp'); const v = (i.value || '').trim();
                 if (v && !/^[A-Za-z0-9_-]{1,40}$/.test(v)) { showToast('Placement ID-তে শুধু অক্ষর/সংখ্যা/-/_ রাখা যায় (সর্বোচ্চ ৪০)', false); return; }
-                try { const res = await fetch('/api/admin/script-ads', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ads: scriptAds, tads_placement: v}) }); const d = await res.json();
-                    if (d.ok) { scriptAds = d.ads || scriptAds; renderScriptAds(); showToast('🎯 TADS Placement ID সেভ হয়েছে' + (v ? ': ' + v : ' (খালি — TAds অ্যাড ট্রিগার হবে না)'), true); } else showToast('সেভ হয়নি: ' + (d.msg || 'ত্রুটি'), false);
+                try { const res = await fetch('/api/admin/script-ads', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({tads_placement: v}) }); const d = await res.json();
+                    if (d.ok) { if (d.ads) { scriptAds = d.ads; renderScriptAds(); } showToast('🎯 TADS Placement ID সেভ হয়েছে' + (v ? ': ' + v : ' (খালি — TAds অ্যাড ট্রিগার হবে না)'), true); } else showToast('সেভ হয়নি: ' + (d.msg || 'ত্রুটি'), false);
                 } catch(e) { showToast('নেটওয়ার্ক ত্রুটি', false); }
             }
             /* 🩺 অ্যাড ডায়াগনস্টিক লোড (movieboxx-ফ্লো) — কোন অ্যাড চলল/কেন চলেনি সব গোনা */
@@ -4699,9 +4708,20 @@ async def web_ui(request: Request):
                 } catch(eDg) {}
             }
             function netAdSdkCandidates() {
-                // ট্রিগার-যোগ্য অ্যাড = data-sdk (শো-ফাংশন) আছে এমন চালু স্ক্রিপ্ট + data-widget (TADS রিওয়ার্ডেড) আছে এমন চালু স্ক্রিপ্ট
-                return (SCRIPT_ADS || []).map((a, i) => ({a: a, i: i, sdk: netAdSdkNames[i] || '', arg: netAdSdkArgs[i] || ''}))
-                       .filter(x => x.a && x.a.on !== false && x.a.code && x.sdk);
+                /* 🛠 ফিক্স ("একটাও অ্যাড চলতেছে না"): আগে ট্রিগার-যোগ্য অ্যাড = শুধু পেস্ট-করা স্ক্রিপ্টের
+                   data-sdk/data-widget স্ক্যান — লিস্ট খালি হলে (Placement-সেভের ওয়াইপ-বাগে খালি হয়ে গিয়েছিল)
+                   বা স্ক্রিপ্ট-কোড স্ক্যানে না ধরা পড়লে pool খালি → রাউন্ড অ্যাড ছাড়াই পাস।
+                   🎯 এখন movieboxx-ফ্লো: প্যানেলের TADS Placement ID নিজেই স্বাধীন ট্রিগার — আইডি বসালেই
+                   TAds প্রথম প্রায়োরিটিতে চলবে (মালিক: "আপাতত টিয়ার্স অ্যাডটা চালাবো"); পেস্ট-করা এন্ট্রিগুলো
+                   পরে (ফলব্যাক/অতিরিক্ত) — Monetag-এন্ট্রি টগল-অফ থাকলে সেটা তবু চলবে না। */
+                const out = [];
+                const _tp = String(TADS_PLACEMENT || '').trim();
+                if (_tp) out.push({a: {name: 'TAds', code: '', on: true}, i: -1, sdk: 'tads', arg: _tp});
+                (SCRIPT_ADS || []).forEach((a, i) => {
+                    const _s = netAdSdkNames[i] || '', _g = netAdSdkArgs[i] || '';
+                    if (a && a.on !== false && a.code && _s) { if (_tp && _s === 'tads' && _g === _tp) return; out.push({a: a, i: i, sdk: _s, arg: _g}); }
+                });
+                return out;
             }
             function mountNetAdScripts() {
                 /* 🧠 স্ক্রিপ্টগুলো এখন সার্ভার থেকেই <head>-এ বসে আসে (TADS-এর অফিসিয়াল নিয়ম:
@@ -4774,6 +4794,7 @@ async def web_ui(request: Request):
                             try {
                                 const pr = T.ads.init({
                                     placement: (/^\\d+$/.test(_P) ? parseInt(_P, 10) : _P),
+                                    type: 'FULLSCREEN_REWARDED',  // 🛠 movieboxx-বটের verified API-সেম প্যারাম — এটা ছাড়া ফুলস্ক্রিন-রিওয়ার্ডেড ইউনিট আসত না
                                     onShowReward: function() { try { _netDiag('tads_ok'); } catch(eDg1) {} setTimeout(function() { nFin(true); }, 400); },
                                     onAdsNotFound: function() { try { _netDiag('tads_not_found'); } catch(eDg2) {} nFin(false); }
                                 });
@@ -4836,9 +4857,14 @@ async def web_ui(request: Request):
                     if (settled) return;
                     const rest = pool.filter(x => tried.indexOf(x.i) < 0);
                     if (!rest.length) { finish(); return; }  // সব নেটওয়ার্ক ফেল → পরের ধাপ (আটকাবে না)
-                    let cands = rest.filter(x => x.i !== scriptAdLastIdx);
-                    if (!cands.length) cands = rest;
-                    const pick = cands[Math.floor(Math.random() * cands.length)];
+                    /* 🎯 TAds-first (মালিক: "আপাতত টিয়ার্স অ্যাডটা চালাবো"): প্যানেলের Placement আইডির সিনথেটিক
+                       ট্রিগার (i = -1) আছে ও এখনো চেষ্টা হয়নি → সেটাই সবার আগে; ফেল করলে তারপর বাকিদের র‍্যান্ডম রোটেশন */
+                    let pick = rest.find(x => x.i === -1);
+                    if (!pick) {
+                        let cands = rest.filter(x => x.i !== scriptAdLastIdx);
+                        if (!cands.length) cands = rest;
+                        pick = cands[Math.floor(Math.random() * cands.length)];
+                    }
                     scriptAdLastIdx = pick.i;
                     try { sessionStorage.setItem('vbScriptAdLast', String(pick.i)); } catch(eSA21) {}
                     if (!safetyT) safetyT = setTimeout(finish, NET_AD_SAFETY_MS);  // 🛟 প্রমিস ঝুললেও ইউজার আটকাবে না
@@ -5105,12 +5131,21 @@ async def web_ui(request: Request):
     _script_ads = [a for a in await script_ads_get() if a.get("on", True)]
     html_code = html_code.replace("__SCRIPT_ADS_JSON__", json.dumps(_script_ads).replace('</', '<\\/'))
     # 🎯 প্যানেলের TADS Placement ID মিনি-অ্যাপে পাঠানো হলো — data-widget-ছাড়া TAds-স্ক্রিপ্টেও অ্যাড ট্রিগার হবে
-    html_code = html_code.replace("__TADS_PLACEMENT_JSON__", json.dumps(str(await tads_placement_get() or "")))
+    _tads_tp = str(await tads_placement_get() or "").strip()
+    html_code = html_code.replace("__TADS_PLACEMENT_JSON__", json.dumps(_tads_tp))
     # 🧠 TADS/Monetag-এর অফিসিয়াল নিয়ম: widget.js "<head>-এ, অ্যাপের স্ক্রিপ্টের আগে" বসতে হবে —
     # body-তে JS দিয়ে বসালে TADS-এর signed-open যাচাই হয় না (Verified: 0 of 50 ঘিরে থাকে)।
     # তাই চালু স্ক্রিপ্টগুলোর কোড সরাসরি head-এ বসানো হয় (উপরের placeholder); ক্লায়েন্ট JS শুধু
     # data-sdk নাম স্ক্যান করে — DOM-এ দ্বিতীয়বার বসায় না (ডাবল-লোড/ডাবল-ইম্প্রেশন বন্ধ)।
-    _script_ads_head = "\n".join(str(a.get("code") or "").strip() for a in _script_ads if str(a.get("code") or "").strip())
+    # 🛠 ফিক্স ("একটাও অ্যাড চলতেছে না" — ২য় কারণ): Placement ID বসানো থাকলে widget.js কোনো অবস্থাতেই
+    #    বাদ যাবে না — পেস্ট-করা স্ক্রিপ্ট না থাকলে/Monetag-স্ক্রিপ্ট বাদ দিলেও (মালিক: "মনিটেক উঠাই ফেলব,
+    #    শুধু TAds চালাব") movieboxx-বটের মতো ক্যানোনিকাল লোডারটাই head-এ বসবে; নইলে window.tads-ই
+    #    তৈরি হতো না → tads_sdk_missing → রাউন্ড খালি-খালি পাস। পেস্ট-করা কোডে tads.me থাকলে সেটাই যথেষ্ট।
+    _head_codes = [str(a.get("code") or "").strip() for a in _script_ads if str(a.get("code") or "").strip()]
+    _tads_loader = ""
+    if _tads_tp and all("tads.me" not in c.lower() for c in _head_codes):
+        _tads_loader = '<script src="https://w.tads.me/widget.js" data-app="app_8L5Kxa883uwzxQfK"></script>'
+    _script_ads_head = "\n".join([_tads_loader] + _head_codes if _tads_loader else _head_codes)
     html_code = html_code.replace("__SCRIPT_ADS_HEAD__", _script_ads_head)
     html_code = html_code.replace("__BOT_USER__", BOT_USER)
     # 🔧 ফিক্স (মালিকের কমপ্লেইন — "মনিটর অফ করেছি তাও চলে"): আগে max-age=600 ছিল — ইউজারের ব্রাউজার/
