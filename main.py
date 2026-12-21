@@ -271,10 +271,6 @@ DEFAULT_UNLOCK_HOURS = 24.0
 # 🔥 ডিটেইলস পপ-আপের নিচে "আরো ভিডিও দেখুন" সাজেশন কতগুলো দেখানো হবে (১০–১০০; ডিফল্ট ৬০)
 DEFAULT_SUGGEST_COUNT = 60
 # ⏱️ অ্যাড-চেইন গ্যাপ: একটি অ্যাড শেষ হয়ে পরের অ্যাড খোলার আগে কত সেকেন্ড অপেক্ষা।
-# ডিফল্ট ০ = একটানা (মালিকের নির্দেশ: অ্যাডের নিজের কাউন্টডাউন আছে — আলাদা ৩-সেকেন্ড অপেক্ষা দরকার নেই;
-# এক অ্যাড শেষ হতেই পরেরটা, সব শেষ হলেই ফাইল)। প্যানেল/কমান্ড থেকে ০–১০ সেকেন্ড করা যায়।
-DEFAULT_AD_GAP = 0
-
 async def init_db():
     await db.movies.create_index([("title", "text")])
     await db.movies.create_index("title")
@@ -684,17 +680,14 @@ async def admin_get_config(auth: bool = Depends(verify_admin)):
     banners = await get_setting("banners_enabled", False)
     # 🧭 অ্যাড খোলার ধরন (inapp/external) — প্যানেলের টগলে দেখানোর জন্য
     open_mode = await ad_open_mode_get()
-    # 🔒🔥⏱️ নতুন সেটিংস (Gopon Ghor-স্টাইল): আনলক টাইমার, সাজেশন সংখ্যা, অ্যাড-চেইন গ্যাপ
+    # 🔒🔥 নতুন সেটিংস (Gopon Ghor-স্টাইল): আনলক টাইমার, সাজেশন সংখ্যা
     uh = await unlock_window_hours()
     sc = await get_setting("suggest_count", DEFAULT_SUGGEST_COUNT)
-    ag = await get_setting("ad_gap", DEFAULT_AD_GAP)
     try: sc = max(10, min(100, int(sc or DEFAULT_SUGGEST_COUNT)))
     except Exception: sc = DEFAULT_SUGGEST_COUNT
-    try: ag = max(0, min(10, int(ag if ag is not None else DEFAULT_AD_GAP)))
-    except Exception: ag = DEFAULT_AD_GAP
     return {"ok": True, "adult_links": alinks, "links": [],
             "ad_wait": aw, "watch_wait": ww, "ad_count": ac, "banners_enabled": bool(banners),
-            "ad_open_mode": open_mode, "unlock_hours": uh, "suggest_count": sc, "ad_gap": ag}
+            "ad_open_mode": open_mode, "unlock_hours": uh, "suggest_count": sc}
 
 class AdminConfigModel(BaseModel):
     ad_wait: int | None = None
@@ -704,7 +697,6 @@ class AdminConfigModel(BaseModel):
     ad_open_mode: str | None = None  # 🧭 'inapp' | 'external' — অ্যাড কোথায় খুলবে
     unlock_hours: float | None = None  # 🔒 আনলক কাউন্টডাউন — কত ঘণ্টা পরে আবার লক (০.২৫–১৬৮)
     suggest_count: int | None = None   # 🔥 ডিটেইলসে "আরো ভিডিও দেখুন" সাজেশন সংখ্যা (১০–১০০)
-    ad_gap: int | None = None          # ⏱️ অ্যাড-চেইন গ্যাপ — এক অ্যাড শেষে পরেরটার আগে সেকেন্ড (১–১০)
 
 @app.post("/api/admin/config")
 async def admin_set_config(d: AdminConfigModel, auth: bool = Depends(verify_admin)):
@@ -735,10 +727,6 @@ async def admin_set_config(d: AdminConfigModel, auth: bool = Depends(verify_admi
             # 🔥 ডিটেইলসের "আরো ভিডিও দেখুন" সাজেশন কতগুলো (১০–১০০)
             v = max(10, min(100, int(d.suggest_count)))
             await db.settings.update_one({"id": "suggest_count"}, {"$set": {"value": v}}, upsert=True)
-        if d.ad_gap is not None:
-            # ⏱️ একটি অ্যাড শেষ হয়ে পরের অ্যাড খোলার আগে কত সেকেন্ড অপেক্ষা (০–১০; ০ = একটানা — ডিফল্ট)
-            v = max(0, min(10, int(d.ad_gap)))
-            await db.settings.update_one({"id": "ad_gap"}, {"$set": {"value": v}}, upsert=True)
         return {"ok": True}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
@@ -1173,22 +1161,6 @@ async def set_suggest_count_cmd(m: types.Message):
         await db.settings.update_one({"id": "suggest_count"}, {"$set": {"value": v}}, upsert=True)
         await m.answer(f"✅ সাজেশন সংখ্যা <b>{v}টি</b> সেট হয়েছে — এখন প্রতি মুভির পেজের নিচে \"🔥 আরো ভিডিও দেখুন\" সেকশনে <b>{v}টি</b> ভিডিও দেখাবে। ইউজার যত ভিডিও খুলবে তত অ্যাড-ইম্প্রেশন বাড়বে।", parse_mode="HTML")
     except: await m.answer("⚠️ /setsuggestcount 60  —  (১০–১০০)", parse_mode="HTML")
-
-@dp.message(Command("setadgap"))
-async def set_ad_gap_cmd(m: types.Message):
-    """⏱️ অ্যাড-চেইন গ্যাপ: একটি অ্যাড শেষ হয়ে পরের অ্যাড অটো-খোলার আগে কত সেকেন্ড অপেক্ষা (০–১০; ০ = একটানা, ডিফল্ট)।
-    মালিকের নির্দেশ: অ্যাডের নিজের কাউন্টডাউন আছে — এক অ্যাড শেষ হতেই পরেরটা, সব শেষ হলেই ফাইল।"""
-    if m.from_user.id not in admin_cache: return
-    try:
-        v = int(m.text.split()[1])
-        if not (0 <= v <= 10):
-            await m.answer("⚠️ ০ থেকে ১০ সেকেন্ডের মধ্যে দাও (০ = একটানা — কোনো অপেক্ষা নেই)।", parse_mode="HTML"); return
-        await db.settings.update_one({"id": "ad_gap"}, {"$set": {"value": v}}, upsert=True)
-        if v == 0:
-            await m.answer("✅ অ্যাড-চেইন এখন <b>একটানা</b> — একটি অ্যাড দেখা শেষ হতেই পরের অ্যাড আপনি-আপনি খুলে যাবে (কোনো অপেক্ষা নেই), সব রাউন্ড শেষ হলেই ফাইল চলে আসবে।", parse_mode="HTML")
-        else:
-            await m.answer(f"✅ অ্যাড-চেইন গ্যাপ <b>{v} সেকেন্ড</b> সেট হয়েছে। একটি অ্যাড দেখা শেষ হলে <b>{v} সেকেন্ড</b> কাউন্টডাউন দেখিয়ে পরের অ্যাড আপনি-আপনি খুলে যাবে।", parse_mode="HTML")
-    except: await m.answer("⚠️ /setadgap 0  —  (০ = একটানা, ১–১০ সেকেন্ড গ্যাপ)", parse_mode="HTML")
 
 # ==========================================
 # 🎬 সিরিজ পেজিনেশন + 🏷️ সিরিজ ট্যাগ (নতুন ফিচার — Movie Box-এর সেম সিস্টেম; আগের সব কমান্ড অক্ষত)
@@ -2289,18 +2261,10 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                         </div>
                         <div class="sub" style="margin-top:8px;">প্রতি মুভির পেজের নিচে "🔥 আরো ভিডিও দেখুন" সেকশনে কতগুলো ভিডিও দেখানো হবে (১০–১০০)। ইউজার যত ভিডিও খুলবে তত অ্যাড-ইম্প্রেশন — ইনকাম বাড়ার মূল হাতিয়ার। /setsuggestcount কমান্ডেও বদলানো যায়।</div>
                     </div>
-                    <div class="card">
-                        <h3><i class="fa-solid fa-link" style="color:var(--ok)"></i> ⏱️ অ্যাড-চেইন গ্যাপ (পরের অ্যাডের আগে)</h3>
-                        <div class="row" style="margin-top:6px;">
-                            <input type="range" id="adGapRange" min="0" max="10" step="1" value="0" oninput="document.getElementById('adGapVal').innerText=fmtAdGap(this.value)">
-                            <div class="range-val" id="adGapVal">একটানা</div>
-                        </div>
-                        <div class="sub" style="margin-top:8px;"><b>০ = একটানা (ডিফল্ট — মালিকের নির্দেশ):</b> অ্যাডের নিজের কাউন্টডাউনই আছে, তাই আলাদা অপেক্ষা নেই — এক অ্যাড শেষ হতেই পরের অ্যাড খুলে যায়, সব শেষ হলেই ফাইল চলে আসে। চাইলে ১–১০ সেকেন্ড গ্যাপও দেওয়া যায়। /setadgap কমান্ডেও বদলানো যায়।</div>
-                    </div>
                 </div>
                 <div class="row" style="margin-top:16px;">
                     <button class="btn btn-grad" onclick="saveGate()"><i class="fa-solid fa-floppy-disk"></i> সেটিংস সেভ করুন</button>
-                    <span class="sub" style="font-size:12px; color:var(--mut);">বট কমান্ড /setadwait, /setwatchwait, /setadcount, /setunlockhours, /setsuggestcount, /setadgap-এর সাথে সিঙ্ক করা — যেকোনো জায়গা থেকে বদলান</span>
+                    <span class="sub" style="font-size:12px; color:var(--mut);">বট কমান্ড /setadwait, /setwatchwait, /setadcount, /setunlockhours, /setsuggestcount-এর সাথে সিঙ্ক করা — যেকোনো জায়গা থেকে বদলান</span>
                 </div>
                 <!-- 🎬 সিরিজ পেজিনেশন (নতুন ফিচার): ডাউনলোড পপ-আপে প্রতি পেজে কতগুলো এপিসোড — অ্যাডমিন সেট করবেন -->
                 <div class="row" style="margin-top:16px; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -2423,7 +2387,6 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
                 /* 🔒🔥⏱️ Gopon Ghor-স্টাইল নতুন সেটিংস: আনলক টাইমার, সাজেশন সংখ্যা, অ্যাড-চেইন গ্যাপ */
                 document.getElementById('unlockHoursRange').value = (d.unlock_hours || 24); document.getElementById('unlockHoursVal').innerText = fmtUnlockHours(d.unlock_hours || 24);
                 document.getElementById('suggestCountRange').value = (d.suggest_count || 60); document.getElementById('suggestCountVal').innerText = (d.suggest_count || 60) + 'টি';
-                document.getElementById('adGapRange').value = (d.ad_gap != null ? d.ad_gap : 0); document.getElementById('adGapVal').innerText = fmtAdGap(d.ad_gap != null ? d.ad_gap : 0);
                 /* 🧭 অ্যাড খোলার ধরন: ON = ইন-অ্যাপ, OFF = ডিফল্ট ব্রাউজার */
                 document.getElementById('openModeToggle').checked = ((d.ad_open_mode || 'inapp') !== 'external');
                 updateOpenModeLabel();
@@ -2467,14 +2430,12 @@ async def admin_panel_ui(request: Request, auth: bool = Depends(verify_admin)):
 
             /* ═══ 🛡️ GATE SETTINGS ═══ */
             function fmtUnlockHours(h) { h = parseFloat(h) || 24; if (h < 1) return Math.round(h * 60) + ' মিনিট'; return (h % 1 ? h.toFixed(2).replace(/\\.?0+$/, '') : h) + ' ঘণ্টা'; }
-            function fmtAdGap(v) { v = parseInt(v) || 0; return v === 0 ? 'একটানা' : v + 's'; }
             async function saveGate() {
                 const body = { ad_wait: parseInt(document.getElementById('adWaitRange').value),
                                watch_wait: parseInt(document.getElementById('watchWaitRange').value),
                                ad_count: parseInt(document.getElementById('adCountRange').value),
                                unlock_hours: parseFloat(document.getElementById('unlockHoursRange').value),
-                               suggest_count: parseInt(document.getElementById('suggestCountRange').value),
-                               ad_gap: parseInt(document.getElementById('adGapRange').value) };
+                               suggest_count: parseInt(document.getElementById('suggestCountRange').value) };
                 try { const res = await fetch('/api/admin/config', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
                     const d = await res.json(); if (d.ok) showToast('✅ গেট সেটিংস সেভ হয়েছে — এখনই সব ইউজারের জন্য চালু', true); else showToast('❌ ব্যর্থ', false);
                 } catch(e) { showToast('❌ এরর', false); } }
@@ -2701,19 +2662,16 @@ async def get_public_settings():
         sp = await get_setting("series_per_page", 10)
         try: sp = max(1, min(50, int(sp)))
         except: sp = 10
-        # 🔒🔥⏱️ Gopon Ghor-স্টাইল নতুন সেটিংস: আনলক টাইমার, সাজেশন সংখ্যা, অ্যাড-চেইন গ্যাপ
+        # 🔒🔥 Gopon Ghor-স্টাইল নতুন সেটিংস: আনলক টাইমার, সাজেশন সংখ্যা
         uh = await unlock_window_hours()
         sc = await get_setting("suggest_count", DEFAULT_SUGGEST_COUNT)
-        ag = await get_setting("ad_gap", DEFAULT_AD_GAP)
         try: sc = max(10, min(100, int(sc or DEFAULT_SUGGEST_COUNT)))
         except Exception: sc = DEFAULT_SUGGEST_COUNT
-        try: ag = max(0, min(10, int(ag if ag is not None else DEFAULT_AD_GAP)))
-        except Exception: ag = DEFAULT_AD_GAP
         return {"ok": True, "ad_count": ac, "ad_wait": aw, "watch_wait": ww, "series_per_page": sp,
-                "unlock_hours": uh, "suggest_count": sc, "ad_gap": ag}
+                "unlock_hours": uh, "suggest_count": sc}
     except Exception:
         return {"ok": True, "ad_count": 1, "ad_wait": 10, "watch_wait": 5, "series_per_page": 10,
-                "unlock_hours": DEFAULT_UNLOCK_HOURS, "suggest_count": DEFAULT_SUGGEST_COUNT, "ad_gap": DEFAULT_AD_GAP}
+                "unlock_hours": DEFAULT_UNLOCK_HOURS, "suggest_count": DEFAULT_SUGGEST_COUNT}
 
 # ❤️ লাইক (Movie Box-এর সেম সিস্টেম — এই বটের নিজের movie_likes): টাইটেল-কী, ইউনিক ইউজার লিস্ট;
 # লাইক উঠানো যায় (আবার চাপলে), ভুয়া uid initData-ভেরিফাই দিয়ে আটকানো
@@ -2972,9 +2930,11 @@ async def web_ui(request: Request):
             .corner-fab .fab-18-txt { font-size: 11.5px; font-weight: 900; color: #fff; letter-spacing: -.2px; line-height: 1; text-shadow: 0 1px 2px rgba(0,0,0,.4); }
             .corner-fab.fab-main i { font-size: 19px; color: #fff; }
             /* ═══ 📺 স্ক্রিপ্ট-অ্যাড লেয়ার (মিনি-অ্যাপ অ্যাড নেটওয়ার্ক — Monetag/TAds) ═══
-               ডাইরেক্ট-লিংক অ্যাড থেকে ফিরে এলে ফুলস্ক্রিন লেয়ারে র‍্যান্ডম রোটেশনে স্ক্রিপ্ট-অ্যাড চলে;
-               উপরের ডান কোণার ✕ (ক্রস) চাপলেই পরের ধাপ বা ফাইল ডেলিভারি। */
-            .scriptad-overlay { position: fixed; inset: 0; z-index: 4000; background: rgba(2,6,18,.97); display: none; flex-direction: column; }
+               ডাইরেক্ট-লিংক অ্যাড থেকে ফিরতেই ফুলস্ক্রিন লেয়ারে র‍্যান্ডম রোটেশনে স্ক্রিপ্ট-অ্যাড চলে;
+               উপরের ডান কোণার ✕ (ক্রস) চাপলেই ভেরিফাই + পরের ধাপ বা ফাইল ডেলিভারি।
+               ⚠️ z-index 100001 — Sending-ওভারলে/ইন-অ্যাপ অ্যাড-ব্রাউজার (100000)-এর উপরে, নাহলে
+               "Sending File..." স্পিনারের নিচে চাপা পড়ে অ্যাড দেখাই যায় না (আগের বাগ — স্ক্রিনশট-২)। */
+            .scriptad-overlay { position: fixed; inset: 0; z-index: 100001; background: rgba(2,6,18,.97); display: none; flex-direction: column; }
             .scriptad-overlay.show { display: flex; }
             .scriptad-top { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: #0b0f1f; border-bottom: 1px solid #1e293b; }
             .scriptad-title { font-size: 13px; font-weight: 900; color: #fbbf24; }
@@ -3564,7 +3524,7 @@ async def web_ui(request: Request):
             let isAdmin = false; // Admin Variable
             let activeCat = "Home"; let userFavs = []; let active18Btn = null; let activeFileId = null; let activeIsAdult = false; let adStartTime = 0; let currentViewMovies = []; let BOT_USER = "__BOT_USER__"; let currentDetailId = "";
             // 🛡️ সার্ভার-সাইড গেট স্টেট (Movie Box BD-এর সেম সিস্টেম): gate_id/away-time সার্ভারেই আসল
-            let adSettings = { ad_wait: __AD_WAIT__, ad_count: __AD_COUNT__, series_per_page: 10, ad_gap: 0 };
+            let adSettings = { ad_wait: __AD_WAIT__, ad_count: __AD_COUNT__, series_per_page: 10 };
             let currentGateId = null; let gateOpening = false; let adRound = 0; let adBuzzDone = false; let adAutoTriggered = false;  // 📡 অটো-সেন্ড ফ্লো গার্ড (Movie Box-এর সেম সিস্টেম): একবারই ট্রিগার
             // 🔥🔒 Gopon Ghor-স্টাইল নতুন স্টেট: সাজেশন লিস্ট + আনলক কাউন্টডাউন টাইমার
             let suggestState = { list: [], shown: 0 }; let unlockTickTimer = null; let unlockLeftSec = 0;
@@ -4553,16 +4513,13 @@ async def web_ui(request: Request):
                             if (remain <= 0) {
                                 clearInterval(adCountdownTimer); adCountdownTimer = null;
                                 if (adWasHidden && adAwayStart === null) {
-                                    autoSendAfterAd();
-                                } else {
-                                    // ⏳ "অপেক্ষা করুন" স্টেট (Gopon Ghor-এর মতো) — লিঙ্ক আবার দেখায় না;
-                                    // ৩ সেকেন্ডের মাথায় অটো-ভেরিফাই + ফাইল ডেলিভারি (সার্ভার wall-clock যাচাই)
-                                    try {
-                                        let ap = document.getElementById('adProgress');
-                                        if (ap) ap.innerHTML = '⏳ <b>অপেক্ষা করুন…</b> বিজ্ঞাপন যাচাই হচ্ছে — ফাইল এই মুহূর্তেই আসছে!';
-                                    } catch(eW) {}
-                                    setTimeout(function() { autoSendAfterAd(); }, 3000);
+                                    // 📺 সময় শেষ + ইউজার অ্যাপে ফিরে আছে → কোনো অপেক্ষা/স্পিনার নেই — সরাসরি স্ক্রিপ্ট-অ্যাড
+                                    // (Monetag/TAds র‍্যান্ডম রোটেশন); ✕ চাপলেই ভেরিফাই + ফাইল ডেলিভারি
+                                    runScriptAdLayer(function() { autoSendAfterAd(); });
                                 }
+                                // (ইউজার এখনো অ্যাড পেজে থাকলে কিছু করার নেই — অ্যাপে ফিরতেই visibilitychange/focus →
+                                // adUserReturned() স্ক্রিপ্ট-অ্যাড লেয়ার খুলবে। আগের ৩-সেকেন্ড "অপেক্ষা করুন" লেআউট
+                                // টোটালি বাদ — মালিকের নির্দেশ: ব্যাক করলেই ২য় অ্যাড, কোনো গ্যাপ নয়।)
                             }
                         }, 250);
                     } else {
@@ -4572,7 +4529,7 @@ async def web_ui(request: Request):
                            আবার "বিজ্ঞাপন খুলুন" বাটন। অ্যাডস আসবে এই বটের নিজের পুল থেকে (র‍্যান্ডম রোটেশন)।
                            ⏳ Gopon Ghor-স্টাইল: খোলার আগে ছোট "Preparing Premium Ad..." স্প্ল্যাশ। */
                         showChainSplash(1, 'প্রিমিয়াম অ্যাড প্রস্তুত হচ্ছে… অপেক্ষা করুন', false, function() {
-                            inappAdOpenUI_(g.link, adSettings.ad_wait, 'generic', function() { autoSendAfterAd(); }, function() {
+                            inappAdOpenUI_(g.link, adSettings.ad_wait, 'generic', function() { runScriptAdLayer(function() { autoSendAfterAd(); }); }, function() {
                                 // ↩️ ব্যাক = গেট-বাতিল — চলমান সার্ভার-গেট abort + মোডাল রিসেট
                                 gateOpening = false; adAutoTriggered = false;
                                 if (currentGateId) { try { fetch('/api/ad/abort', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({gateId: currentGateId, initData: INIT_DATA}), keepalive: true}).catch(function(){}); } catch(e) {} currentGateId = null; }
@@ -4598,59 +4555,72 @@ async def web_ui(request: Request):
             const SCRIPT_ADS = __SCRIPT_ADS_JSON__;
             let scriptAdBusy = false;
             let scriptAdLastIdx = -1;
+            const scriptAdState = {};  // idx → { sdkName, injected } — SDK একবারই লোড হয়, শো-ফাংশনের নাম মনে থাকে
             try { scriptAdLastIdx = parseInt(sessionStorage.getItem('vbScriptAdLast') || '-1', 10); if (isNaN(scriptAdLastIdx)) scriptAdLastIdx = -1; } catch(eSA0) {}
             function pickScriptAd() {
-                const pool = (SCRIPT_ADS || []).filter(a => a && a.on !== false && a.code);
+                const pool = (SCRIPT_ADS || []).map((a, i) => ({a: a, i: i})).filter(x => x.a && x.a.on !== false && x.a.code);
                 if (!pool.length) return null;
-                if (pool.length === 1) { scriptAdLastIdx = 0; try { sessionStorage.setItem('vbScriptAdLast', '0'); } catch(eSA1) {} return pool[0]; }
+                if (pool.length === 1) { scriptAdLastIdx = pool[0].i; try { sessionStorage.setItem('vbScriptAdLast', String(pool[0].i)); } catch(eSA1) {} return pool[0]; }
                 // 🎲 র‍্যান্ডম রোটেশন: শেষবার যেটা দেখানো হয়েছিল সেটা বাদ — বাকিদের মধ্যে থেকে র‍্যান্ডম
-                let cands = pool.map((a, i) => ({a: a, i: i})).filter(x => x.i !== scriptAdLastIdx);
-                if (!cands.length) cands = pool.map((a, i) => ({a: a, i: i}));
+                let cands = pool.filter(x => x.i !== scriptAdLastIdx);
+                if (!cands.length) cands = pool;
                 const pick = cands[Math.floor(Math.random() * cands.length)];
                 scriptAdLastIdx = pick.i;
                 try { sessionStorage.setItem('vbScriptAdLast', String(pick.i)); } catch(eSA2) {}
-                return pick.a;
+                return pick;
             }
-            function mountScriptAdCode(code, box) {
+            function mountScriptAdCode(pick, box) {
                 box.innerHTML = '';
+                const st = scriptAdState[pick.i] || (scriptAdState[pick.i] = {sdkName: '', injected: false});
                 try {
-                    const doc = new DOMParser().parseFromString(String(code), 'text/html');
-                    let sdkName = '';
+                    const doc = new DOMParser().parseFromString(String(pick.a.code), 'text/html');
                     Array.from(doc.body.childNodes).forEach(function(node) {
                         if (node.nodeType === 1 && node.tagName === 'SCRIPT') {
+                            const ds = node.getAttribute('data-sdk');
+                            if (ds) st.sdkName = ds;
+                            if (st.injected) return;  // SDK আগেই লোড — আরেকবার লোড করলে ডাবল-ইনিট হয়; শুধু show() আবার ডাকা হবে
                             const s = document.createElement('script');
                             Array.from(node.attributes).forEach(a => s.setAttribute(a.name, a.value));
                             s.text = node.text;
                             box.appendChild(s);
-                            const ds = node.getAttribute('data-sdk');
-                            if (ds) sdkName = ds;
+                            if (ds) st.injected = true;
                         } else {
                             box.appendChild(document.importNode(node, true));
                         }
                     });
-                    // 🎬 Monetag-স্টাইল SDK (show_<id>()): স্ক্রিপ্ট লোড হওয়ার পর interstitial ট্রিগার
-                    if (sdkName) setTimeout(function() { try { if (typeof window[sdkName] === 'function') window[sdkName](); } catch(eSA3) {} }, 800);
-                } catch(eSA4) { box.innerHTML = ''; }
+                } catch(eSA3) { box.innerHTML = ''; }
+                // 🎬 শো-ফাংশন পোলিং: Monetag-স্টাইল SDK (show_12538104) লোড হওয়া মাত্রই কল — ধীর নেটওয়ার্কেও অ্যাড আসবে
+                // (আগে একবার ৮০০ms পরে চেষ্টা করত — ওই সময়ে স্ক্রিপ্ট না লোড হলে অ্যাডই আসত না; এখন ~৬ সেকেন্ড পর্যন্ত খোঁজে)
+                if (st.sdkName) {
+                    let tries = 0;
+                    const pollT = setInterval(function() {
+                        tries++;
+                        let f = null;
+                        try { f = window[st.sdkName]; } catch(eSA4) {}
+                        if (typeof f === 'function') { clearInterval(pollT); try { f(); } catch(eSA5) {} }
+                        else if (tries > 15) clearInterval(pollT);  // ~৬ সেকেন্ডেও SDK এলে না — ✕ বাটন দিয়েই ইউজার এগোতে পারবে
+                    }, 400);
+                }
             }
             function runScriptAdLayer(onDone) {
                 // স্ক্রিপ্ট-অ্যাড নেই/সব বন্ধ থাকলে লেয়ার না দেখিয়ে সরাসরি পরের ধাপ — ইউজার কোথাও আটকাবে না
-                const ad = pickScriptAd();
-                if (!ad || scriptAdBusy) { try { onDone(); } catch(eSA5) {} return; }
+                const pick = pickScriptAd();
+                if (!pick || scriptAdBusy) { try { onDone(); } catch(eSA6) {} return; }
                 const ov = document.getElementById('scriptAdOverlay');
                 const slot = document.getElementById('scriptAdSlot');
                 const clsBtn = document.getElementById('scriptAdClose');
                 const ttl = document.getElementById('scriptAdTitle');
-                if (!ov || !slot || !clsBtn) { try { onDone(); } catch(eSA6) {} return; }
+                if (!ov || !slot || !clsBtn) { try { onDone(); } catch(eSA7) {} return; }
                 scriptAdBusy = true;
-                if (ttl) ttl.innerText = '📺 স্পনসর অ্যাড — ' + (ad.name || 'স্পনসর');
-                mountScriptAdCode(ad.code, slot);
+                if (ttl) ttl.innerText = '📺 স্পনসর অ্যাড — ' + (pick.a.name || 'স্পনসর');
+                mountScriptAdCode(pick, slot);
                 ov.classList.add('show');
                 function closeScriptAd() {
                     ov.classList.remove('show');
-                    slot.innerHTML = '';  // অ্যাড বন্ধ — স্লট খালি, চলমান অ্যাড-স্ক্রিপ্ট থেমে যায়
+                    slot.innerHTML = '';  // অ্যাড বন্ধ — স্লট খালি; SDK গ্লোবালভাবে লোডেড থাকে (পরের ধাপে show() আবার হবে)
                     clsBtn.removeEventListener('click', closeScriptAd);
                     scriptAdBusy = false;
-                    try { onDone(); } catch(eSA7) {}
+                    try { onDone(); } catch(eSA8) {}
                 }
                 clsBtn.addEventListener('click', closeScriptAd);
             }
@@ -4672,28 +4642,26 @@ async def web_ui(request: Request):
                     if (v.ok && v.done) {
                         currentGateId = null; gateOpening = false;
                         adRound++;
-                        /* 📺 নতুন স্ক্রিপ্ট-অ্যাড লেয়ার (মালিকের নির্দেশ): ডাইরেক্ট-লিংক অ্যাড থেকে অ্যাপে ফিরে
-                           এলেই মিনি-অ্যাপ অ্যাড নেটওয়ার্ক (Monetag/TAds — প্যানেলের লিস্ট থেকে র‍্যান্ডম রোটেশন)
-                           চলবে; ইউজার ✕ চেপে বন্ধ করলেই পরের ধাপ (যদি থাকে) অথবা ফাইল ডেলিভারি। */
-                        runScriptAdLayer(function() {
-                            if (adRound >= adSettings.ad_count) {
-                                finishAdRounds();  // → sendFileRequest: ফাইল ডেলিভারি + অটো-রিডাইরেক্ট + ক্লোজ
-                            } else {
-                                /* 🔙 আগের ফ্লো (ধাপে ধাপে — মালিকের নির্দেশ, সেম টু সেম): ধাপ ১ শেষ →
-                                   "বিজ্ঞাপন খুলুন" বাটন আবার ফিরে আসবে, উপরে "বিজ্ঞাপন স্টেপ: 2 / 2" দেখাবে →
-                                   ইউজার চেপে পরের অ্যাড দেখবে → সব ধাপ শেষ হলেই ফাইল সেন্ডিং হয়ে যাবে।
-                                   (অটো-চেইন বাদ — আগের মতো ম্যানুয়াল ধাপ।) */
-                                hideSending();
-                                adStartTime = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false;
-                                adAutoTriggered = false; adBuzzDone = false;
-                                if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
-                                updateAdProgress();  // 📺 "বিজ্ঞাপন স্টেপ: 2 / 2"
-                                let ab = document.getElementById('adClickBtn');
-                                ab.innerText = 'বিজ্ঞাপন খুলুন (' + (adRound + 1) + '/' + adSettings.ad_count + ')';
-                                ab.style.display = 'block';
-                                document.getElementById('adModal').style.display = 'flex';
-                            }
-                        });
+                        /* 📺 স্ক্রিপ্ট-অ্যাড (Monetag/TAds) এখন আগেই দেখানো হয়ে গেছে — ডাইরেক্ট-লিংক থেকে
+                           ফিরতেই লেয়ার খোলে, ✕ চাপার পরেই ভেরিফাই হয়। তাই এখানে সরাসরি: সব রাউন্ড শেষ →
+                           ফাইল ডেলিভারি; আরও রাউন্ড বাকি → "বিজ্ঞাপন খুলুন (২/২)" বাটন। */
+                        if (adRound >= adSettings.ad_count) {
+                            finishAdRounds();  // → sendFileRequest: ফাইল ডেলিভারি + অটো-রিডাইরেক্ট + ক্লোজ
+                        } else {
+                            /* 🔙 আগের ফ্লো (ধাপে ধাপে — মালিকের নির্দেশ, সেম টু সেম): ধাপ ১ শেষ →
+                               "বিজ্ঞাপন খুলুন" বাটন আবার ফিরে আসবে, উপরে "বিজ্ঞাপন স্টেপ: 2 / 2" দেখাবে →
+                               ইউজার চেপে পরের অ্যাড দেখবে → সব ধাপ শেষ হলেই ফাইল সেন্ডিং হয়ে যাবে।
+                               (অটো-চেইন বাদ — আগের মতো ম্যানুয়াল ধাপ।) */
+                            hideSending();
+                            adStartTime = 0; adAwayMs = 0; adAwayStart = null; adWasHidden = false;
+                            adAutoTriggered = false; adBuzzDone = false;
+                            if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
+                            updateAdProgress();  // 📺 "বিজ্ঞাপন স্টেপ: 2 / 2"
+                            let ab = document.getElementById('adClickBtn');
+                            ab.innerText = 'বিজ্ঞাপন খুলুন (' + (adRound + 1) + '/' + adSettings.ad_count + ')';
+                            ab.style.display = 'block';
+                            document.getElementById('adModal').style.display = 'flex';
+                        }
                     } else {
                         hideSending();
                         let remaining = (v && typeof v.remain === 'number') ? v.remain : 0;
@@ -4736,9 +4704,9 @@ async def web_ui(request: Request):
                     if (gateGateId) {  // ডিপ-লিংক গেট → সরাসরি ফাইলের পেজ
                         if (gateTimer) { clearInterval(gateTimer); gateTimer = null; }
                         gateAutoVerify();
-                    } else {           // ডাউনলোড গেট → সরাসরি "Sending File..." + ফাইল
+                    } else {           // ডাউনলোড গেট → সরাসরি স্ক্রিপ্ট-অ্যাড (Monetag/TAds), ✕-এর পরে ভেরিফাই + ফাইল
                         if (adCountdownTimer) { clearInterval(adCountdownTimer); adCountdownTimer = null; }
-                        autoSendAfterAd();
+                        runScriptAdLayer(function() { autoSendAfterAd(); });
                     }
                 } else {
                     // ⚠️ আগে ফিরে এসেছে — স্পষ্ট মেসেজ + আবার শুরু থেকে (সব ডিভাইসে কাজ করে)
@@ -4874,7 +4842,7 @@ async def web_ui(request: Request):
             // (Gopon Ghor-স্টাইল ড্র্যাগযোগ্য ফ্লোটিং মেনু বাদ — মালিকের নির্দেশ; কর্নারের ছোট বাটনগুলো স্থির <a> লিঙ্ক, আলাদা JS লাগে না)
             fetchUserInfo(); loadHomeMovies(1); loadFavorites(); loadTrending();
             // 🎬 সিরিজ পেজিনেশন + গেট সেটিংস (অ্যাডমিন প্যানেল/কমান্ড থেকে সেট করলেই সব ইউজারের কাছে চলে আসে)
-            (async function() { try { const res = await fetch('/api/settings/public'); const s = await res.json(); if (s && s.ok) { adSettings.series_per_page = Math.max(1, s.series_per_page || 10); if (s.ad_wait) adSettings.ad_wait = s.ad_wait; if (s.ad_count) adSettings.ad_count = s.ad_count; if (s.ad_gap != null) adSettings.ad_gap = s.ad_gap; } } catch(e) {} })();
+            (async function() { try { const res = await fetch('/api/settings/public'); const s = await res.json(); if (s && s.ok) { adSettings.series_per_page = Math.max(1, s.series_per_page || 10); if (s.ad_wait) adSettings.ad_wait = s.ad_wait; if (s.ad_count) adSettings.ad_count = s.ad_count; } } catch(e) {} })();
             recoverPendingGate();  // 🔧 রিলোড-রিকভারি: চলমান গেট থাকলে অটো-ভেরিফাই করে ফাইল ডেলিভারি
             recoverWatchGate();    // 🔧 রিলোড-রিকভারি: চলমান Watch-গেট থাকলে অটো-ভেরিফাই করে মুভির পেজ
             // শেয়ার ডিপ-লিংক সাপোর্ট: ?startapp=<movieId> দিয়ে অ্যাপ খুললে সরাসরি ওই মুভির ডাউনলোড পেজ
